@@ -23,16 +23,19 @@ namespace Contrast.Telemetry
 
         [Header("API & Identity")]
         public string endpointUrl = "https://bigame.ezwork.vn/logs";
-        public string gameId = "physic_lab";
-        public string collection = "player_logs";
+        public string gameId = "physic_game";
+        public string collection = "B1Quang";
         public string buildId = "build_01";
         public string levelVersion = "1.0";
         public string country = "VN";
-        [Tooltip("Nếu điền giá trị này, hệ thống sẽ gửi user này thay cho ID tự sinh lưu trong PlayerPrefs.")]
+        [Tooltip("Nếu điền giá trị này, hệ thống sẽ gửi user_id này (VD: Mã sinh viên) thay cho ID tự sinh lưu trong PlayerPrefs.")]
         public string overrideUserId = "";
+        [Tooltip("Tên người chơi (user_name) chỉ gửi 1 lần ở session_track.action_name = 'start'.")]
+        public string userName = "Player";
         public string userIdPrefix = "player_";
         public string defaultUserFallback = "player1";
         public string playerPrefsUserKey = "Contrast_Telemetry_UserId";
+        public string playerPrefsUserNameKey = "Contrast_Telemetry_UserName";
 
         [Header("General & Network")]
         public bool enabled = true;
@@ -44,10 +47,10 @@ namespace Contrast.Telemetry
 
         [Header("Payload Optimization")]
         public bool omitZeroOptionalFields = true;
-        [Tooltip("Nếu bật, metadata thiết bị (game_version, build_id, platform, device_model, os_version, country) chỉ gửi ở session_track start; các event sau vẫn giữ session_id, user_id, timestamp.")]
+        [Tooltip("Nếu bật, metadata thiết bị & user (user_id, user_name, game_version, build_id, platform, device_model, os_version, country) chỉ gửi 1 lần ở session_track.action_name = 'start'.")]
         public bool sendDeviceMetadataOnlyOnSessionStart = true;
-        [Tooltip("Nếu bật, movement/jump/obstacle gộp vào level_track, level_finish và challenge_track để giảm HTTP request; tắt đi nếu muốn gửi movement_track, jump_track, obstacle_track riêng lẻ.")]
-        public bool aggregateHighFrequencyTracks = true;
+        [Tooltip("Nếu tắt (mặc định theo FormLog Platformer), hệ thống gửi đầy đủ movement_track, jump_track, obstacle_track khi có sự kiện.")]
+        public bool aggregateHighFrequencyTracks = false;
         [Min(0f)] public float sendDelaySeconds = 0.15f;
 
         [Header("Sampling & Detection Thresholds")]
@@ -70,10 +73,10 @@ namespace Contrast.Telemetry
         public bool trackCollectible = true;
         public bool trackNewton = true;
         public bool trackPlayerStuck = true;
-        [Header("High-Frequency Granular Tracks (Active when Aggregate = false)")]
-        public bool trackMovement = false;
-        public bool trackJump = false;
-        public bool trackObstacle = false;
+        [Header("Platformer Action Tracks (movement_track, jump_track, obstacle_track)")]
+        public bool trackMovement = true;
+        public bool trackJump = true;
+        public bool trackObstacle = true;
 
         [Header("Filtering & Custom Global Fields")]
         [Tooltip("Danh sách tên action bổ sung muốn tắt (VD: player_stuck).")]

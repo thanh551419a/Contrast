@@ -66,8 +66,7 @@ namespace Contrast.Telemetry
                     if (activeCheckpointIndex <= 0) return "L2-01";
                     if (activeCheckpointIndex == 1) return "L2-02";
                     if (activeCheckpointIndex == 2) return "L2-03";
-                    if (activeCheckpointIndex == 3) return "L2-04";
-                    return "L2-05";
+                    return "L2-04";
 
                 case "L3":
                     if (activeCheckpointIndex <= 1) return "L3-01"; // Spawn -> CP2 (crosses CP1)

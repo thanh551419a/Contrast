@@ -8,6 +8,7 @@ using Contrast.Core;
 using Contrast.Data;
 using Contrast.Level;
 using Contrast.Player;
+using TrackingLogSDK;
 using UnityEngine;
 using UnityEngine.Networking;
 
@@ -36,12 +37,14 @@ namespace Contrast.Telemetry
         }
 
         private string userId;
+        private string userName;
         private string sessionId;
         private long sessionStartUnixMs;
         private float lastForegroundMarkRealtime;
         private float activeSessionDurationSec;
         private bool isAppPaused;
         private bool sessionEndSent;
+        private bool pendingRetryLaunch;
 
         private readonly Queue<string> pendingPayloads = new Queue<string>();
         private readonly List<string> recentPayloads = new List<string>();
@@ -78,6 +81,7 @@ namespace Contrast.Telemetry
         private NewtonFinaleStep prevNewtonStep = NewtonFinaleStep.CaptureK;
 
         public string UserId => userId;
+        public string UserName => userName;
         public string SessionId => sessionId;
         public IReadOnlyList<string> RecentPayloads => recentPayloads;
 
@@ -122,6 +126,25 @@ namespace Contrast.Telemetry
                 : "Contrast_Telemetry_UserId";
             PlayerPrefs.SetString(prefKey, userId);
             PlayerPrefs.Save();
+
+            if (TrackingLog.IsInitialized)
+                TrackingLog.SetUserId(userId);
+        }
+
+        public void SetUserName(string newUserName)
+        {
+            if (string.IsNullOrEmpty(newUserName))
+                return;
+
+            userName = newUserName.Trim();
+            string prefKey = !string.IsNullOrEmpty(Settings.playerPrefsUserNameKey)
+                ? Settings.playerPrefsUserNameKey
+                : "Contrast_Telemetry_UserName";
+            PlayerPrefs.SetString(prefKey, userName);
+            PlayerPrefs.Save();
+
+            if (TrackingLog.IsInitialized)
+                TrackingLog.SetUserName(userName);
         }
 
         private void Awake()
@@ -329,7 +352,9 @@ namespace Contrast.Telemetry
             prevNewtonMarkSeq = 0;
             prevNewtonStep = NewtonFinaleStep.CaptureK;
 
-            EmitLevelTrack("start", null, null);
+            string startActionName = pendingRetryLaunch ? "retry" : "start";
+            pendingRetryLaunch = false;
+            EmitLevelTrack(startActionName, null, null);
 
             activeSegmentId = ContrastSpecMapping.ResolveActiveSegmentId(activeLevelId, 0, false);
             BeginSegmentChallenge(activeSegmentId, isRespawnAttempt: false);
@@ -383,9 +408,10 @@ namespace Contrast.Telemetry
                 if (hasActiveLevel && !levelClosed)
                 {
                     CloseActiveChallenge("fail");
-                    EmitLevelTrack("retry", "quit_level", "retry");
+                    EmitLevelTrack("end", "quit_level", "retry");
                     levelClosed = true;
-                    observedLevelData = null; // Force fresh level_track start & attempt_id++ on reload
+                    pendingRetryLaunch = true;
+                    observedLevelData = null; // Force fresh level_track start/retry & attempt_id++ on reload
                 }
             }
             else if (message.StartsWith("[CHECKPOINT] reached", StringComparison.Ordinal))
@@ -685,7 +711,7 @@ namespace Contrast.Telemetry
 
         private void EmitLevelTrack(string actionName, string actionType, string finishReason)
         {
-            bool isStart = actionName == "start";
+            bool isStartOrRetry = actionName == "start" || actionName == "retry";
             long nowMs = NowUnixMs();
             float maxProgress = actionType == "win" ? 1f : metrics.MaxProgress01;
 
@@ -694,23 +720,16 @@ namespace Contrast.Telemetry
                 .Set("level_id", activeLevelId)
                 .Set("level_version", Settings.levelVersion ?? "1.0")
                 .Set("action_name", actionName)
-                .Set("action_type", actionType)
+                .Set("action_type", isStartOrRetry ? null : actionType)
                 .Set("start_time", metrics.LevelStartUnixMs)
-                .Set("end_time", isStart ? (long?)null : nowMs)
+                .Set("end_time", isStartOrRetry ? (long?)null : nowMs)
                 .Set("duration", metrics.LevelElapsedSec)
                 .Set("death_count", metrics.DeathCount)
                 .Set("respawn_count", metrics.RespawnCount)
                 .Set("checkpoint_reached", metrics.DistinctCheckpointsReached)
                 .Set("last_checkpoint_id", metrics.ActiveCheckpointId)
                 .Set("max_progress", maxProgress)
-                .Set("finish_reason", finishReason);
-
-            if (!isStart && Settings.aggregateHighFrequencyTracks)
-            {
-                evt.Set("total_jump", metrics.TotalJumps)
-                   .Set("total_obstacle_pass", metrics.TotalObstaclesPassed)
-                   .SetOptional("test_mode", metrics.UsedTestMode);
-            }
+                .Set("finish_reason", isStartOrRetry ? null : finishReason);
 
             Send(evt);
         }
@@ -967,6 +986,9 @@ namespace Contrast.Telemetry
             string effectiveUser = !string.IsNullOrEmpty(s.overrideUserId)
                 ? s.overrideUserId
                 : (!string.IsNullOrEmpty(userId) ? userId : s.defaultUserFallback);
+            string effectiveUserName = !string.IsNullOrEmpty(userName)
+                ? userName
+                : (!string.IsNullOrEmpty(s.userName) ? s.userName : effectiveUser);
 
             TelemetryEvent evt = reusableEvent.Clear(action)
                 .Set("game_id", s.gameId)
@@ -974,14 +996,15 @@ namespace Contrast.Telemetry
                 .Set("action", action)
                 .Set("user", effectiveUser)
                 .Set("session_id", sessionId ?? string.Empty)
-                .Set("user_id", effectiveUser)
                 .Set("timestamp", nowMs);
 
             if (includeDeviceMetadata || !s.sendDeviceMetadataOnlyOnSessionStart)
             {
-                evt.Set("game_version", !string.IsNullOrEmpty(Application.version) ? Application.version : "1.0.0")
+                evt.Set("user_id", effectiveUser)
+                   .Set("user_name", effectiveUserName)
+                   .Set("game_version", !string.IsNullOrEmpty(Application.version) ? Application.version : "1.0.0")
                    .Set("build_id", s.buildId ?? "build_01")
-                   .Set("platform", Application.platform.ToString())
+                   .Set("platform", UnityEnvironmentCollector.NormalizePlatform(Application.platform))
                    .Set("device_model", SystemInfo.deviceModel ?? string.Empty)
                    .Set("os_version", SystemInfo.operatingSystem ?? string.Empty)
                    .Set("country", s.country ?? "VN");
@@ -1000,7 +1023,7 @@ namespace Contrast.Telemetry
             return evt;
         }
 
-        private void Send(TelemetryEvent evt)
+        private void Send(TelemetryEvent evt, bool immediate = false)
         {
             TelemetryConfig.ApplySettings(Settings);
             if (evt == null || !TelemetryConfig.IsActionEnabled(evt.Action))
@@ -1017,6 +1040,13 @@ namespace Contrast.Telemetry
 
             if (TelemetryConfig.SuppressNetworkInTests || !Application.isPlaying)
                 return;
+
+            EnsureTrackingSdkInitialized();
+            if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
+            {
+                TrackingLog.EnqueueRawPayload(Settings.collection, evt.Action, NowUnixMs(), json, immediate);
+                return;
+            }
 
             int maxQueue = Mathf.Max(8, Settings.maxPendingQueue);
             while (pendingPayloads.Count >= maxQueue)
@@ -1065,6 +1095,11 @@ namespace Contrast.Telemetry
         {
             if (!TelemetryConfig.Enabled || TelemetryConfig.SuppressNetworkInTests || !Application.isPlaying)
                 return;
+
+            if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
+            {
+                TrackingLog.Flush();
+            }
 
             while (pendingPayloads.Count > 0)
             {
@@ -1115,11 +1150,70 @@ namespace Contrast.Telemetry
                 userId = saved;
             }
 
+            if (string.IsNullOrEmpty(userName))
+            {
+                string nameKey = !string.IsNullOrEmpty(s.playerPrefsUserNameKey)
+                    ? s.playerPrefsUserNameKey
+                    : "Contrast_Telemetry_UserName";
+                string savedName = PlayerPrefs.GetString(nameKey, string.Empty);
+                if (string.IsNullOrEmpty(savedName))
+                {
+                    savedName = !string.IsNullOrEmpty(s.userName) ? s.userName : userId;
+                    PlayerPrefs.SetString(nameKey, savedName);
+                    PlayerPrefs.Save();
+                }
+                userName = savedName;
+            }
+
             if (string.IsNullOrEmpty(sessionId))
             {
                 sessionId = Guid.NewGuid().ToString("N").Substring(0, 12);
                 sessionStartUnixMs = NowUnixMs();
                 lastForegroundMarkRealtime = Time.realtimeSinceStartup;
+            }
+
+            EnsureTrackingSdkInitialized();
+        }
+
+        private void EnsureTrackingSdkInitialized()
+        {
+            if (!Application.isPlaying)
+                return;
+
+            TelemetrySettings s = Settings;
+            string effectiveUser = !string.IsNullOrEmpty(s.overrideUserId)
+                ? s.overrideUserId
+                : (!string.IsNullOrEmpty(userId) ? userId : s.defaultUserFallback);
+            string effectiveUserName = !string.IsNullOrEmpty(userName)
+                ? userName
+                : (!string.IsNullOrEmpty(s.userName) ? s.userName : effectiveUser);
+
+            if (!TrackingLog.IsInitialized)
+            {
+                TrackingConfigAsset asset = Resources.Load<TrackingConfigAsset>("TrackingLogConfig");
+                TrackingConfig cfg = asset != null ? asset.ToConfig() : new TrackingConfig();
+                cfg.EndpointUrl = !string.IsNullOrEmpty(s.endpointUrl) ? s.endpointUrl : cfg.EndpointUrl;
+                cfg.GameId = !string.IsNullOrEmpty(s.gameId) ? s.gameId : cfg.GameId;
+                cfg.Collection = !string.IsNullOrEmpty(s.collection) ? s.collection : cfg.Collection;
+                cfg.UserName = effectiveUserName;
+                cfg.Country = !string.IsNullOrEmpty(s.country) ? s.country : "VN";
+                cfg.BuildId = !string.IsNullOrEmpty(s.buildId) ? s.buildId : "build_01";
+                cfg.SendDeviceMetadataOnlyOnSessionStart = s.sendDeviceMetadataOnlyOnSessionStart;
+                cfg.AutoStartSession = false;
+                cfg.InProgressIntervalSeconds = 0f;
+                cfg.EnableConsoleTransport = false;
+                cfg.EnableHttpTransport = s.enabled && !TelemetryConfig.SuppressNetworkInTests;
+                cfg.RequestTimeoutSeconds = Mathf.Max(1, s.requestTimeoutSec);
+                cfg.MaxQueueSize = Mathf.Max(16, s.maxPendingQueue);
+                TrackingLog.Initialize(cfg);
+            }
+
+            if (TrackingLog.Engine != null)
+            {
+                TrackingLog.Engine.Metadata.SessionId = sessionId;
+                TrackingLog.SetUserId(effectiveUser);
+                TrackingLog.SetUserName(effectiveUserName);
+                TrackingLog.SetCountry(!string.IsNullOrEmpty(s.country) ? s.country : "VN");
             }
         }
 

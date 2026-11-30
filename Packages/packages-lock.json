@@ -1,5 +1,11 @@
 {
   "dependencies": {
+    "com.trackinglog.sdk": {
+      "version": "file:com.trackinglog.sdk",
+      "depth": 0,
+      "source": "embedded",
+      "dependencies": {}
+    },
     "com.unity.2d.animation": {
       "version": "3.2.18",
       "depth": 0,

@@ -1,0 +1,37 @@
+{
+  "name": "com.trackinglog.sdk",
+  "version": "1.2.0",
+  "displayName": "Tracking Log SDK",
+  "description": "Lightweight, zero-dependency Unity SDK for session_track, level_track (start, retry, in_progress, end), and custom telemetry events across Standalone, Mobile, and WebGL.",
+  "unity": "2019.4",
+  "license": "MIT",
+  "licensesUrl": "https://github.com/Sperush/TrackingLogSDK/blob/main/LICENSE.md",
+  "documentationUrl": "https://github.com/Sperush/TrackingLogSDK#readme",
+  "changelogUrl": "https://github.com/Sperush/TrackingLogSDK/blob/main/CHANGELOG.md",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sperush/TrackingLogSDK",
+    "revision": "c5474b222ebc53841ddc34a9cc5f66898609d7d6"
+  },
+  "author": {
+    "name": "Sperush",
+    "url": "https://github.com/Sperush"
+  },
+  "keywords": [
+    "analytics",
+    "telemetry",
+    "tracking",
+    "logging",
+    "webgl"
+  ],
+  "samples": [
+    {
+      "displayName": "QuickStart Demo",
+      "description": "Generic MonoBehaviour demonstrating TrackingLog initialization, session/level lifecycle, periodic snapshots, and custom events.",
+      "path": "Samples~/QuickStart"
+    }
+  ],
+  "publishConfig": {
+    "registry": "https://package.openupm.com"
+  }
+}

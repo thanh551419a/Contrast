@@ -14,14 +14,16 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   endpointUrl: https://bigame.ezwork.vn/logs
   gameId: physic_game
-  collection: player_logs
+  collection: B1Quang
   buildId: build_01
   levelVersion: 1.0
   country: VN
   overrideUserId: 
+  userName: Player
   userIdPrefix: player_
   defaultUserFallback: player1
   playerPrefsUserKey: Contrast_Telemetry_UserId
+  playerPrefsUserNameKey: Contrast_Telemetry_UserName
   enabled: 1
   logToConsole: 0
   requestTimeoutSec: 8
@@ -30,7 +32,7 @@ MonoBehaviour:
   maxRecentPayloads: 100
   omitZeroOptionalFields: 1
   sendDeviceMetadataOnlyOnSessionStart: 1
-  aggregateHighFrequencyTracks: 1
+  aggregateHighFrequencyTracks: 0
   sendDelaySeconds: 0.15
   stuckCooldownSec: 2
   maxFrameDeltaTime: 0.25
@@ -49,9 +51,9 @@ MonoBehaviour:
   trackCollectible: 1
   trackNewton: 1
   trackPlayerStuck: 1
-  trackMovement: 0
-  trackJump: 0
-  trackObstacle: 0
+  trackMovement: 1
+  trackJump: 1
+  trackObstacle: 1
   disabledActions: []
   disabledFields: []
   extraGlobalFields: []
