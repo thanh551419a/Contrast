@@ -31,7 +31,7 @@ MonoBehaviour:
   maxPendingQueue: 256
   maxRecentPayloads: 100
   omitZeroOptionalFields: 1
-  sendDeviceMetadataOnlyOnSessionStart: 1
+  sendDeviceMetadataOnlyOnSessionStart: 0
   aggregateHighFrequencyTracks: 0
   sendDelaySeconds: 0.15
   stuckCooldownSec: 2

@@ -25,7 +25,7 @@ MonoBehaviour:
   Country: VN
   PlatformOverride: 
   BrowserOverride: 
-  SendDeviceMetadataOnlyOnSessionStart: 1
+  SendDeviceMetadataOnlyOnSessionStart: 0
   Collection: B1Quang
   SessionAction: session_track
   LevelAction: level_track

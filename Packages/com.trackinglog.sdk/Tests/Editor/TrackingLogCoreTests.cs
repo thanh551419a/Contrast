@@ -150,7 +150,7 @@ namespace TrackingLogSDK.Tests
 
             // Verify start payload
             string startJson = transport.Sent[1].JsonBody;
-            Assert.IsTrue(startJson.Contains("\"attempt_id\":1"));
+            Assert.IsTrue(startJson.Contains("\"attemp_id\":1"));
             Assert.IsTrue(startJson.Contains("\"level_id\":\"Lv_0001\""));
             Assert.IsTrue(startJson.Contains("\"level_type\":\"special\""));
             Assert.IsTrue(startJson.Contains("\"action_name\":\"start\""));
@@ -228,7 +228,7 @@ namespace TrackingLogSDK.Tests
 
             string loseJson = transport.Sent[2].JsonBody;
             Assert.IsTrue(loseJson.Contains("\"level_id\":1"));
-            Assert.IsTrue(loseJson.Contains("\"attempt_id\":1"));
+            Assert.IsTrue(loseJson.Contains("\"attemp_id\":1"));
             Assert.IsTrue(loseJson.Contains("\"action_type\":\"lose\""));
             Assert.IsTrue(loseJson.Contains("\"lose_reason\":\"player_dead\""));
 
@@ -236,7 +236,7 @@ namespace TrackingLogSDK.Tests
             engine1.StartLevel(1, "normal");
             engine1.EndLevel("quit_level", "should_be_nulled");
             string quitJson = transport.Sent[4].JsonBody;
-            Assert.IsTrue(quitJson.Contains("\"attempt_id\":2"));
+            Assert.IsTrue(quitJson.Contains("\"attemp_id\":2"));
             Assert.IsTrue(quitJson.Contains("\"action_type\":\"quit_level\""));
             Assert.IsTrue(quitJson.Contains("\"lose_reason\":null"));
 
@@ -246,7 +246,7 @@ namespace TrackingLogSDK.Tests
             engine2.RetryLevel(1, "normal");
 
             string retryJson = transport.Sent[6].JsonBody;
-            Assert.IsTrue(retryJson.Contains("\"attempt_id\":3"));
+            Assert.IsTrue(retryJson.Contains("\"attemp_id\":3"));
             Assert.IsTrue(retryJson.Contains("\"action_name\":\"retry\""));
         }
 

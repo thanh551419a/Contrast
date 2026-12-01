@@ -1,8 +1,7 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Text;
 using Contrast.Color;
 using Contrast.Core;
 using Contrast.Data;
@@ -10,15 +9,14 @@ using Contrast.Level;
 using Contrast.Player;
 using TrackingLogSDK;
 using UnityEngine;
-using UnityEngine.Networking;
 
 namespace Contrast.Telemetry
 {
     /// <summary>
-    /// Zero-coupling gameplay telemetry observer aligned with FormLog Platformer &amp; Mapping Checkpoint.
-    /// Automatically attaches at startup and observes GameManager, PlayerController,
-    /// LevelLoader, QuangDiemItem, ColorPlatform, and EasyNewtonFinaleController without requiring
-    /// any telemetry references in gameplay scripts.
+    /// Zero-coupling gameplay telemetry observer aligned with "Log_Game Vật Lý Quang - bài 1"
+    /// and "Mapping_Contrast - bài 1" (physic_game / B1Quang).
+    /// Drives OpenUPM <see cref="TrackingLog"/> (session_track + level_track start/retry/in_progress/end)
+    /// and records all component events (D51) and 5-second/end result snapshots (D55).
     /// </summary>
     public sealed class ContrastTelemetryObserver : MonoBehaviour
     {
@@ -39,44 +37,34 @@ namespace Contrast.Telemetry
         private string userId;
         private string userName;
         private string sessionId;
-        private long sessionStartUnixMs;
-        private float lastForegroundMarkRealtime;
-        private float activeSessionDurationSec;
-        private bool isAppPaused;
-        private bool sessionEndSent;
-        private bool pendingRetryLaunch;
 
-        private readonly Queue<string> pendingPayloads = new Queue<string>();
         private readonly List<string> recentPayloads = new List<string>();
         private readonly Dictionary<string, int> levelAttemptCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        private bool isDispatching;
+        private readonly Dictionary<string, HashSet<string>> persistentOwnedCollectiblesByLevel =
+            new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> collectibleOrdinalByRawId =
+            new Dictionary<string, int>(StringComparer.Ordinal);
 
         private readonly LevelSessionMetrics metrics = new LevelSessionMetrics();
-        private readonly TelemetryEvent reusableEvent = new TelemetryEvent();
 
         // Observed level state
         private LevelData observedLevelData;
         private GameState prevGameState = GameState.MainMenu;
         private bool prevTestMode;
         private Vector2[] levelCheckpoints = Array.Empty<Vector2>();
-        private readonly Dictionary<string, int> collectibleOrdinalByRawId = new Dictionary<string, int>(StringComparer.Ordinal);
         private bool hasActiveLevel;
         private bool levelClosed;
         private string activeLevelId = string.Empty;
-        private string activeSegmentId = string.Empty;
         private int currentAttempt;
-        private int totalCheckpoints;
-        private int totalCollectibles;
         private float activeKillY = -50f;
         private float pauseStartRealtime;
+        private bool isMenuPaused;
 
-        // Death / Stuck deduplication
+        // Death deduplication
         private int lastDeathFrame = -1;
-        private float lastStuckRealtime = -999f;
 
         // Newton observed state
         private EasyNewtonFinaleController observedNewton;
-        private bool prevNewtonDockActive;
         private int prevNewtonMarkSeq;
         private NewtonFinaleStep prevNewtonStep = NewtonFinaleStep.CaptureK;
 
@@ -162,56 +150,39 @@ namespace Contrast.Telemetry
                 settings = TelemetrySettings.LoadOrDefault();
             TelemetryConfig.ApplySettings(settings);
 
-            InitializeIdentity();
+            InitializeIdentityAndSdk();
             Application.logMessageReceived += ObserveRuntimeLog;
             QuangDiemItem.OnCollected += HandleCollectibleCollected;
-
-            EmitSessionTrack("start", includeDeviceMetadata: true, ended: false);
         }
 
         private void OnDestroy()
         {
             Application.logMessageReceived -= ObserveRuntimeLog;
             QuangDiemItem.OnCollected -= HandleCollectibleCollected;
-        }
-
-        private void OnApplicationPause(bool paused)
-        {
-            if (!Application.isPlaying || sessionEndSent)
-                return;
-
-            if (paused && !isAppPaused)
+            if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
             {
-                activeSessionDurationSec += Mathf.Max(0f, Time.realtimeSinceStartup - lastForegroundMarkRealtime);
-                isAppPaused = true;
-                EmitSessionTrack("pause", includeDeviceMetadata: false, ended: false);
-            }
-            else if (!paused && isAppPaused)
-            {
-                lastForegroundMarkRealtime = Time.realtimeSinceStartup;
-                isAppPaused = false;
-                EmitSessionTrack("resume", includeDeviceMetadata: false, ended: false);
+                TrackingLog.Engine.OnPayloadCaptured -= HandleSdkPayloadCaptured;
             }
         }
 
         private void OnApplicationQuit()
         {
-            if (sessionEndSent)
-                return;
-
-            sessionEndSent = true;
-            if (!isAppPaused)
-                activeSessionDurationSec += Mathf.Max(0f, Time.realtimeSinceStartup - lastForegroundMarkRealtime);
-
             if (hasActiveLevel && !levelClosed)
             {
-                CloseActiveChallenge("fail");
-                EmitLevelTrack("end", "quit_level", "app_closed");
+                FlushOpenPhaseTune();
+                if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
+                {
+                    TrackingLog.EndLevel("quit_app", null, metrics.BuildResultDictionary());
+                }
                 levelClosed = true;
+                hasActiveLevel = false;
             }
 
-            EmitSessionTrack("end", includeDeviceMetadata: false, ended: true);
-            FlushPendingOnQuit();
+            if (TrackingLog.IsInitialized)
+            {
+                TrackingLog.EndSession();
+                TrackingLog.Flush();
+            }
         }
 
         private void LateUpdate()
@@ -231,7 +202,7 @@ namespace Contrast.Telemetry
             LevelLoader loader = gm.LevelLoader;
             LevelData currentData = loader != null ? loader.CurrentLevelData : null;
 
-            // 1. Detect level load / fresh attempt (or restart)
+            // 1. Detect level load / fresh attempt (start or retry)
             if (currentData != null && !ReferenceEquals(currentData, observedLevelData))
             {
                 observedLevelData = currentData;
@@ -246,31 +217,30 @@ namespace Contrast.Telemetry
                 prevGameState = curState;
             }
 
-            // 3. Detect Test Mode toggle
+            // 3. Detect Test Mode (exclude test/free-move from real player analytics per spec)
             bool curTestMode = pc != null && pc.IsTestModeActive;
             if (curTestMode != prevTestMode)
             {
-                prevTestMode = curTestMode;
                 if (curTestMode)
-                    metrics.UsedTestMode = true;
+                    FlushOpenPhaseTune();
+                prevTestMode = curTestMode;
             }
 
-            // 4. Sample active gameplay frame (Movement, Jump, Stuck, Respawn, Collectibles, Obstacles)
-            if (curState == GameState.Playing && pc != null && pc.gameObject.activeInHierarchy && !curTestMode)
+            // 4. Sample active gameplay frame
+            if (hasActiveLevel && !levelClosed && curState == GameState.Playing && pc != null && pc.gameObject.activeInHierarchy && !curTestMode)
             {
+                float dt = Mathf.Min(Time.deltaTime, Settings.maxFrameDeltaTime);
+
                 // Detect respawn completion after death
                 if (metrics.WaitingForRespawn && pc.State != PlayerState.Dead)
                 {
-                    float respawnDelay = metrics.CompleteRespawn();
-                    EmitRespawnTrack(respawnDelay);
-                    BeginSegmentChallenge(activeSegmentId, isRespawnAttempt: true);
+                    OnPlayerRespawnedObserved(pc);
                 }
 
-                LevelSessionMetrics.FrameTransitions tr = metrics.SampleFrame(pc, Time.deltaTime, Settings);
-                ProcessMovementAndJumpTransitions(pc, tr);
-
-                if (tr.StuckStarted)
-                    EmitPlayerStuck(pc);
+                if (pc.State != PlayerState.Dead)
+                {
+                    SampleActiveGameplayFrame(pc, dt);
+                }
 
                 if (pc.State == PlayerState.Dead && lastDeathFrame != Time.frameCount)
                 {
@@ -279,42 +249,46 @@ namespace Contrast.Telemetry
                 }
 
                 ObserveCollectibles(pc);
-                ObserveObstacles(pc);
             }
 
-            // 5. Observe Newton Finale progression
-            ObserveNewtonFinale(pc);
+            // 5. Observe Newton Finale progression (including reveal -> complete)
+            if (hasActiveLevel && !levelClosed && !curTestMode)
+            {
+                ObserveNewtonFinale(pc);
+            }
         }
 
         // ──────────────────────────────────────────────────────────────
-        // Runtime Observers
+        // Level & State Lifecycle
         // ──────────────────────────────────────────────────────────────
 
         private void OnNewLevelObserved(GameManager gm, PlayerController pc, LevelData data)
         {
+            EnsureTrackingSdkInitialized();
+
             if (hasActiveLevel && !levelClosed)
             {
-                CloseActiveChallenge("fail");
-                EmitLevelTrack("end", "quit_level", "level_reloaded");
+                FlushOpenPhaseTune();
+                CloseActiveLevelAttempt("quit_level");
             }
 
             activeLevelId = ResolveNormalizedLevelId(gm, data);
 
-            int attempt = 1;
-            if (levelAttemptCounts.TryGetValue(activeLevelId, out int prev))
-                attempt = prev + 1;
-            levelAttemptCounts[activeLevelId] = attempt;
-            currentAttempt = attempt;
+            int prevAttempts = 0;
+            levelAttemptCounts.TryGetValue(activeLevelId, out prevAttempts);
+            currentAttempt = prevAttempts + 1;
+            levelAttemptCounts[activeLevelId] = currentAttempt;
+            bool isRetry = currentAttempt > 1;
 
             hasActiveLevel = true;
             levelClosed = false;
+            isMenuPaused = false;
 
-            totalCheckpoints = data.checkPoint != null ? data.checkPoint.Length : 0;
-            totalCollectibles = data.collectibles != null ? data.collectibles.Length : 0;
+            int cpCount = data.checkPoint != null ? data.checkPoint.Length : 0;
             activeKillY = LevelLoader.ComputeKillY(data);
 
-            levelCheckpoints = new Vector2[totalCheckpoints];
-            for (int i = 0; i < totalCheckpoints; i++)
+            levelCheckpoints = new Vector2[cpCount];
+            for (int i = 0; i < cpCount; i++)
             {
                 CheckPointData cp = data.checkPoint[i];
                 levelCheckpoints[i] = (cp != null && cp.position != null) ? cp.position.ToVector2() : Vector2.zero;
@@ -331,61 +305,58 @@ namespace Contrast.Telemetry
                 }
             }
 
-            Vector2 spawnPos = (data.startPos != null && data.startPos.position != null)
-                ? data.startPos.position.ToVector2()
-                : Vector2.zero;
-            LogicalColor spawnColor = data.startPos != null
-                ? ColorClassifier.Classify(data.startPos.color)
-                : LogicalColor.White;
-            float endX = ComputeLevelEndX(data, spawnPos);
+            if (!persistentOwnedCollectiblesByLevel.TryGetValue(activeLevelId, out HashSet<string> ownedSet))
+            {
+                ownedSet = new HashSet<string>(StringComparer.Ordinal);
+                persistentOwnedCollectiblesByLevel[activeLevelId] = ownedSet;
+            }
 
-            metrics.ResetLevel(
-                spawnPos,
-                spawnColor,
-                endX,
-                pc != null ? pc.TotalJumpRequests : 0,
-                pc != null ? pc.TotalJumpsExecuted : 0,
-                NowUnixMs());
+            var ownedAtStart = new List<string>(ownedSet);
+            metrics.ResetAttempt(activeLevelId, data, pc, ownedAtStart, NowUnixMs());
 
             observedNewton = null;
-            prevNewtonDockActive = false;
             prevNewtonMarkSeq = 0;
             prevNewtonStep = NewtonFinaleStep.CaptureK;
 
-            string startActionName = pendingRetryLaunch ? "retry" : "start";
-            pendingRetryLaunch = false;
-            EmitLevelTrack(startActionName, null, null);
+            if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
+            {
+                if (isRetry)
+                    TrackingLog.RetryLevel(activeLevelId, "normal");
+                else
+                    TrackingLog.StartLevel(activeLevelId, "normal");
 
-            activeSegmentId = ContrastSpecMapping.ResolveActiveSegmentId(activeLevelId, 0, false);
-            BeginSegmentChallenge(activeSegmentId, isRespawnAttempt: false);
+                TrackingLog.SetLevelResultProvider(() => metrics.BuildResultDictionary());
+            }
         }
 
         private void OnGameStateChanged(GameState from, GameState to)
         {
+            if (!hasActiveLevel || levelClosed)
+                return;
+
             if (from == GameState.Playing && to == GameState.Paused)
             {
+                FlushOpenPhaseTune();
                 pauseStartRealtime = Time.realtimeSinceStartup;
-                EmitPauseTrack(true, 0f);
+                isMenuPaused = true;
+                if (TrackingLog.IsInitialized)
+                    TrackingLog.PauseLevel("menu");
             }
             else if (from == GameState.Paused && to == GameState.Playing)
             {
-                float pauseDur = Mathf.Max(0f, Time.realtimeSinceStartup - pauseStartRealtime);
-                EmitPauseTrack(false, pauseDur);
+                isMenuPaused = false;
+                if (TrackingLog.IsInitialized)
+                    TrackingLog.ResumeLevel();
             }
-            else if (from == GameState.Playing && to == GameState.Won)
+            else if (to == GameState.Won)
             {
                 OnLevelWonObserved();
             }
             else if ((from == GameState.Playing || from == GameState.Paused || from == GameState.GameOver) &&
                      (to == GameState.MainMenu || to == GameState.LevelSelect || to == GameState.Editing))
             {
-                if (hasActiveLevel && !levelClosed)
-                {
-                    CloseActiveChallenge("fail");
-                    EmitLevelTrack("end", "quit_level", "quit_by_user");
-                    levelClosed = true;
-                    hasActiveLevel = false;
-                }
+                FlushOpenPhaseTune();
+                CloseActiveLevelAttempt("quit_level");
             }
         }
 
@@ -400,85 +371,332 @@ namespace Contrast.Telemetry
                 {
                     lastDeathFrame = Time.frameCount;
                     PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
-                    OnPlayerDiedObserved(pc);
+                    if (pc == null || !pc.IsTestModeActive)
+                        OnPlayerDiedObserved(pc);
                 }
             }
             else if (message.StartsWith("[FLOW][RESTART]", StringComparison.Ordinal))
             {
                 if (hasActiveLevel && !levelClosed)
                 {
-                    CloseActiveChallenge("fail");
-                    EmitLevelTrack("end", "quit_level", "retry");
-                    levelClosed = true;
-                    pendingRetryLaunch = true;
-                    observedLevelData = null; // Force fresh level_track start/retry & attempt_id++ on reload
+                    FlushOpenPhaseTune();
+                    CloseActiveLevelAttempt("quit_level");
                 }
+                observedLevelData = null; // Force fresh attempt_id++ & level_track retry on reload
             }
             else if (message.StartsWith("[CHECKPOINT] reached", StringComparison.Ordinal))
             {
-                OnCheckpointReachedObserved();
+                PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
+                if (pc == null || !pc.IsTestModeActive)
+                    OnCheckpointReachedObserved();
             }
         }
 
-        private void ProcessMovementAndJumpTransitions(PlayerController pc, LevelSessionMetrics.FrameTransitions tr)
-        {
-            if (tr.MoveStopped)
-                EmitMovementTrack("move_stop", tr.MoveDirection, tr.MoveDuration, tr.MoveWorldX);
-            if (tr.MoveStarted)
-                EmitMovementTrack("move_start", tr.MoveDirection, 0f, tr.MoveWorldX);
-
-            if (tr.JumpStarted)
-                EmitJumpTrack("jump_start", tr.JumpId, tr.JumpTakeoff, null, 0f, 0f, 1);
-            if (tr.JumpLanded)
-                EmitJumpTrack("jump_land", tr.JumpId, tr.JumpTakeoff, tr.JumpLandingObjectId, tr.JumpAirTime, tr.JumpHorizontalDist, 1);
-        }
-
-        private void OnPlayerDiedObserved(PlayerController pc)
+        private void CloseActiveLevelAttempt(string actionType)
         {
             if (!hasActiveLevel || levelClosed)
                 return;
 
-            if (pc != null)
-                metrics.SampleFrame(pc, 0f, Settings);
-
-            Vector2 pos = pc != null ? (Vector2)pc.transform.position : metrics.LastPos;
-            string cause = pos.y <= activeKillY + 0.5f
-                ? "fall"
-                : (pc != null && pc.State == PlayerState.Stuck ? "crush" : "other");
-
-            bool hadOpenJump = metrics.RecordDeath(out _);
-
-            if (hadOpenJump)
+            if (isMenuPaused && TrackingLog.IsInitialized)
             {
-                EmitJumpTrack(
-                    "jump_fail",
-                    metrics.ActiveJumpId,
-                    metrics.JumpTakeoffPos,
-                    null,
-                    metrics.JumpElapsedSec,
-                    Mathf.Abs(pos.x - metrics.JumpTakeoffPos.x),
-                    0);
+                isMenuPaused = false;
+                TrackingLog.ResumeLevel();
             }
 
-            if (!string.IsNullOrEmpty(metrics.ActiveObstacleId))
+            levelClosed = true;
+            hasActiveLevel = false;
+
+            if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
             {
-                string failReason = cause == "fall" ? "fall" : (cause == "crush" ? "blocked" : "unknown");
-                int obsAttempt = metrics.ObstacleAttemptCounts.TryGetValue(metrics.ActiveObstacleId, out int c) ? c : 1;
-                EmitObstacleTrack(
-                    metrics.ActiveObstacleId,
-                    metrics.ActiveObstacleType ?? "other",
-                    "obstacle_fail",
-                    obsAttempt,
-                    0f,
-                    failReason,
-                    pos.x,
-                    pos.y);
-                metrics.ActiveObstacleId = null;
+                TrackingLog.EndLevel(actionType, null, metrics.BuildResultDictionary());
+            }
+        }
+
+        private void OnLevelWonObserved()
+        {
+            if (!hasActiveLevel || levelClosed)
+                return;
+
+            FlushOpenPhaseTune();
+            if (metrics.NewtonState == "reveal" || metrics.NewtonState == "in_progress")
+            {
+                metrics.NewtonState = "completed";
+                metrics.NewtonStep = null;
             }
 
-            EmitPlayerDeath(cause, pos);
-            CloseActiveChallenge("fail");
-            metrics.ResetSpawnTracking();
+            CloseActiveLevelAttempt("win");
+        }
+
+        // ──────────────────────────────────────────────────────────────
+        // Frame Sampling: Phase, Jump, Pass, Blocked, Checkpoint, Death
+        // ──────────────────────────────────────────────────────────────
+
+        private void SampleActiveGameplayFrame(PlayerController pc, float dt)
+        {
+            Vector2 prevPos = metrics.LastUnityPos;
+            Vector2 curPos = pc.transform.position;
+            Vector2 moveDelta = curPos - prevPos;
+
+            float prevPhase = metrics.PhaseRad;
+            string prevState = metrics.PhaseState;
+
+            float curPhase = PlayerController.WrapPhase(pc.CurrentPhase);
+            float curIntensity = pc.CurrentIntensity;
+            string curState = ContrastSpecMapping.FormatPhaseState(curIntensity);
+
+            metrics.AdvanceTime(dt);
+            metrics.LastUnityPos = curPos;
+            metrics.WorldXHtml = ContrastSpecMapping.ToHtmlWorldX(curPos.x);
+            metrics.WorldYHtml = ContrastSpecMapping.ToHtmlWorldY(curPos.y);
+            metrics.PhaseRad = curPhase;
+            metrics.Intensity = curIntensity;
+            metrics.PhaseState = curState;
+
+            // 1. Continuous phase_tune & phase_switch detection
+            float signedDeltaDeg = Mathf.DeltaAngle(prevPhase * Mathf.Rad2Deg, curPhase * Mathf.Rad2Deg);
+            float signedDeltaRad = signedDeltaDeg * Mathf.Deg2Rad;
+            int tuneDir = 0;
+            if (Mathf.Abs(signedDeltaRad) > Settings.phaseTuneEpsilon)
+            {
+                tuneDir = signedDeltaRad > 0f ? 1 : -1;
+            }
+
+            if (tuneDir != 0)
+            {
+                if (!metrics.IsTuningPhase)
+                {
+                    metrics.IsTuningPhase = true;
+                    metrics.CurrentTuneDir = tuneDir;
+                    metrics.TuneStartState = prevState;
+                    metrics.TuneStartPhaseRad = prevPhase;
+                    metrics.TuneDurationSec = dt;
+                    metrics.TuneCount++;
+                }
+                else if (metrics.CurrentTuneDir != tuneDir)
+                {
+                    FlushPhaseTuneSegment(prevState, prevPhase);
+                    metrics.IsTuningPhase = true;
+                    metrics.CurrentTuneDir = tuneDir;
+                    metrics.TuneStartState = prevState;
+                    metrics.TuneStartPhaseRad = prevPhase;
+                    metrics.TuneDurationSec = dt;
+                    metrics.TuneCount++;
+                }
+
+                if (!string.Equals(prevState, curState, StringComparison.Ordinal))
+                {
+                    metrics.PhaseSwitchCount++;
+                    int airborne = pc.IsGrounded ? 0 : 1;
+                    RecordSubEvent(
+                        "phase_switch",
+                        $"{prevState}|{curState}|{ContrastSpecMapping.FormatFloat(curPhase, 3)}|{ContrastSpecMapping.FormatFloat(curIntensity, 3)}|{airborne}");
+                }
+            }
+            else if (metrics.IsTuningPhase)
+            {
+                FlushPhaseTuneSegment(curState, curPhase);
+            }
+
+            // 2. Grounded platform tracking & newton_rail_enter
+            if (pc.IsGrounded && pc.GroundedPlatform != null)
+            {
+                string groundedId = ContrastSpecMapping.ResolveHtmlObjectId(activeLevelId, pc.GroundedPlatform);
+                metrics.LastGroundedObjectId = groundedId;
+
+                EasyNewtonFinaleController newton = EasyNewtonFinaleController.Instance;
+                if (newton != null && (pc.GroundedPlatform == newton.PlatformK || pc.GroundedPlatform == newton.PlatformI))
+                {
+                    string railRole = pc.GroundedPlatform == newton.PlatformK ? "K" : "I";
+                    if (!string.Equals(metrics.LastGroundedNewtonRailRole, railRole, StringComparison.Ordinal))
+                    {
+                        metrics.LastGroundedNewtonRailRole = railRole;
+                        string stepStr = ContrastSpecMapping.FormatNewtonStep(newton.CurrentStep) ?? "KP";
+                        string matStr = railRole == "K" ? "WHITE" : "GRAY";
+                        float angleRad = ComputeOrbitAngleRad(newton, pc.GroundedPlatform);
+                        int dock01 = newton.DockActive ? 1 : 0;
+                        RecordSubEvent(
+                            "newton_rail_enter",
+                            $"{stepStr}|{railRole}|{matStr}|{ContrastSpecMapping.FormatFloat(angleRad, 3)}|{dock01}");
+                    }
+                }
+                else
+                {
+                    metrics.LastGroundedNewtonRailRole = null;
+                }
+            }
+            else if (!pc.IsGrounded)
+            {
+                metrics.LastGroundedNewtonRailRole = null;
+            }
+
+            // 3. Jump start & jump_land
+            int newJumps = metrics.ConsumeNewJumps(pc);
+            if (newJumps > 0)
+            {
+                metrics.TotalJumps += newJumps;
+                metrics.HasActiveJump = true;
+                metrics.ActiveJumpNumber = metrics.TotalJumps;
+                metrics.ActiveJumpId = $"J{metrics.ActiveJumpNumber}";
+                metrics.JumpTakeoffObjectId = metrics.LastGroundedObjectId ?? "null";
+                metrics.JumpTakeoffState = curState;
+                metrics.JumpAirTimeSec = 0f;
+            }
+            else if (metrics.HasActiveJump && pc.IsGrounded && metrics.JumpAirTimeSec > 0.01f)
+            {
+                string landingId = pc.GroundedPlatform != null
+                    ? ContrastSpecMapping.ResolveHtmlObjectId(activeLevelId, pc.GroundedPlatform)
+                    : (metrics.LastGroundedObjectId ?? "null");
+                RecordSubEvent(
+                    "jump_land",
+                    $"{metrics.ActiveJumpId}|{metrics.JumpTakeoffObjectId ?? "null"}|{landingId}|{ContrastSpecMapping.FormatFloat(metrics.JumpAirTimeSec, 2)}|{metrics.JumpTakeoffState}|{curState}");
+                metrics.HasActiveJump = false;
+            }
+
+            // 4. phase_pass & phase_blocked
+            ObservePhasePassAndBlocked(pc, curPos, moveDelta, curPhase, curIntensity, curState);
+        }
+
+        private void FlushOpenPhaseTune()
+        {
+            if (!metrics.IsTuningPhase)
+                return;
+            FlushPhaseTuneSegment(metrics.PhaseState, metrics.PhaseRad);
+        }
+
+        private void FlushPhaseTuneSegment(string endState, float endPhaseRad)
+        {
+            if (!metrics.IsTuningPhase)
+                return;
+
+            string dirStr = metrics.CurrentTuneDir < 0 ? "left" : "right";
+            float dur = Mathf.Max(0.01f, metrics.TuneDurationSec);
+            RecordSubEvent(
+                "phase_tune",
+                $"{metrics.TuneStartState}|{endState}|{ContrastSpecMapping.FormatFloat(metrics.TuneStartPhaseRad, 3)}|{ContrastSpecMapping.FormatFloat(endPhaseRad, 3)}|{ContrastSpecMapping.FormatFloat(dur, 2)}|{dirStr}");
+
+            metrics.IsTuningPhase = false;
+            metrics.CurrentTuneDir = 0;
+            metrics.TuneDurationSec = 0f;
+        }
+
+        private void ObservePhasePassAndBlocked(
+            PlayerController pc,
+            Vector2 playerPos,
+            Vector2 moveDelta,
+            float phaseRad,
+            float intensity,
+            string phaseState)
+        {
+            if (ColorPlatform.All.Count == 0)
+                return;
+
+            Vector2 pSize = new Vector2(
+                Mathf.Max(0.01f, Mathf.Abs(pc.PlayerSize.x)),
+                Mathf.Max(0.01f, Mathf.Abs(pc.PlayerSize.y)));
+            Vector2 pCenter = playerPos + pc.PlayerOffset;
+            Rect playerRect = new Rect(pCenter.x - pSize.x * 0.5f, pCenter.y - pSize.y * 0.5f, pSize.x, pSize.y);
+
+            float moveInputX = pc.LastMoveInputX;
+            bool tryingMoveX = Mathf.Abs(moveInputX) > 0.1f && Mathf.Abs(moveDelta.x) < 0.002f;
+            bool tryingMoveUp = pc.IsJumping && pc.CurrentVerticalVelocity > 0.05f && moveDelta.y <= 0.001f;
+
+            string blockedXNow = null;
+            string blockedYNow = null;
+
+            for (int i = 0; i < ColorPlatform.All.Count; i++)
+            {
+                ColorPlatform plat = ColorPlatform.All[i];
+                if (plat == null)
+                    continue;
+
+                string objId = ContrastSpecMapping.ResolveHtmlObjectId(activeLevelId, plat);
+                Rect platRect = plat.GetAabb();
+                bool isPassable = !plat.IsUniversal && plat.Logical == pc.CurrentColor;
+
+                // phase_pass: entry overlap with a passable non-FIXED platform
+                if (isPassable)
+                {
+                    if (playerRect.Overlaps(platRect))
+                    {
+                        if (metrics.ActivePassOverlaps.Add(objId))
+                        {
+                            metrics.PhasePassCount++;
+                            string mat = ContrastSpecMapping.FormatMaterial(plat);
+                            string dir = ClassifyMoveDirection(moveDelta, moveInputX);
+                            RecordSubEvent(
+                                "phase_pass",
+                                $"{objId}|{mat}|{phaseState}|{ContrastSpecMapping.FormatFloat(phaseRad, 3)}|{ContrastSpecMapping.FormatFloat(intensity, 3)}|{ContrastSpecMapping.FormatFloat(metrics.WorldXHtml, 1)}|{ContrastSpecMapping.FormatFloat(metrics.WorldYHtml, 1)}|{dir}");
+                        }
+                    }
+                    else
+                    {
+                        metrics.ActivePassOverlaps.Remove(objId);
+                    }
+                    continue;
+                }
+                else
+                {
+                    metrics.ActivePassOverlaps.Remove(objId);
+                }
+
+                // Solid platform: check phase_blocked along X (wall/door) or Y (ceiling hit)
+                if (tryingMoveX && blockedXNow == null)
+                {
+                    bool verticalOverlap = playerRect.yMax > platRect.yMin + 0.05f && playerRect.yMin < platRect.yMax - 0.05f;
+                    if (verticalOverlap)
+                    {
+                        bool touchRight = moveInputX > 0f && Mathf.Abs(playerRect.xMax - platRect.xMin) <= 0.12f;
+                        bool touchLeft = moveInputX < 0f && Mathf.Abs(playerRect.xMin - platRect.xMax) <= 0.12f;
+                        if (touchRight || touchLeft)
+                        {
+                            blockedXNow = objId;
+                            if (!string.Equals(metrics.LastBlockedXObjectId, objId, StringComparison.Ordinal))
+                            {
+                                metrics.LastBlockedXObjectId = objId;
+                                string mat = ContrastSpecMapping.FormatMaterial(plat);
+                                string reason = plat.IsUniversal ? "fixed" : "phase_mismatch";
+                                RecordSubEvent(
+                                    "phase_blocked",
+                                    $"{objId}|{mat}|{phaseState}|{ContrastSpecMapping.FormatFloat(phaseRad, 3)}|{ContrastSpecMapping.FormatFloat(intensity, 3)}|{reason}|x");
+                            }
+                        }
+                    }
+                }
+
+                if (tryingMoveUp && blockedYNow == null)
+                {
+                    bool horizontalOverlap = playerRect.xMax > platRect.xMin + 0.05f && playerRect.xMin < platRect.xMax - 0.05f;
+                    if (horizontalOverlap && Mathf.Abs(playerRect.yMax - platRect.yMin) <= 0.15f)
+                    {
+                        blockedYNow = objId;
+                        if (!string.Equals(metrics.LastBlockedYObjectId, objId, StringComparison.Ordinal))
+                        {
+                            metrics.LastBlockedYObjectId = objId;
+                            string mat = ContrastSpecMapping.FormatMaterial(plat);
+                            string reason = plat.IsUniversal ? "fixed" : "phase_mismatch";
+                            RecordSubEvent(
+                                "phase_blocked",
+                                $"{objId}|{mat}|{phaseState}|{ContrastSpecMapping.FormatFloat(phaseRad, 3)}|{ContrastSpecMapping.FormatFloat(intensity, 3)}|{reason}|y");
+                        }
+                    }
+                }
+            }
+
+            if (blockedXNow == null && Mathf.Abs(moveDelta.x) > 0.02f)
+                metrics.LastBlockedXObjectId = null;
+            if (blockedYNow == null && pc.IsGrounded)
+                metrics.LastBlockedYObjectId = null;
+        }
+
+        private static string ClassifyMoveDirection(Vector2 moveDelta, float moveInputX)
+        {
+            if (Mathf.Abs(moveDelta.x) >= Mathf.Abs(moveDelta.y) && Mathf.Abs(moveDelta.x) > 0.001f)
+                return moveDelta.x > 0f ? "right" : "left";
+            if (Mathf.Abs(moveDelta.y) > 0.001f)
+                return moveDelta.y > 0f ? "up" : "down";
+            if (Mathf.Abs(moveInputX) > 0.1f)
+                return moveInputX > 0f ? "right" : "left";
+            return "unknown";
         }
 
         private void OnCheckpointReachedObserved()
@@ -488,38 +706,112 @@ namespace Contrast.Telemetry
 
             GameManager gm = GameManager.Instance;
             LevelLoader loader = gm != null ? gm.LevelLoader : null;
-            Vector2 cpPos = loader != null ? loader.CurrentSpawnPosition : metrics.LastPos;
+            Vector2 cpPos = loader != null ? loader.CurrentSpawnPosition : metrics.LastUnityPos;
 
             int cpIndex = ResolveCheckpointIndex(cpPos);
-            string cpId = ContrastSpecMapping.FormatCheckpointId(activeLevelId, cpIndex);
-            if (!metrics.RecordCheckpoint(cpIndex, cpId, out string prevCpId, out float segTimeSec))
+            // In L02, checkPoint[4] is an auxiliary pre-Newton spawn; design checkpoint_total for L02 is 4 (CP1..CP4)
+            if (activeLevelId == "L02" && cpIndex > 4)
                 return;
 
-            float span = Mathf.Max(1f, metrics.TargetEndX - metrics.SpawnPos.x);
-            float pct = Mathf.Clamp(Mathf.Round(((cpPos.x - metrics.SpawnPos.x) / span) * 1000f) / 10f, 0f, 100f);
+            if (cpIndex <= metrics.CheckpointIndex)
+                return;
 
-            EmitCheckpointTrack(cpId, cpIndex, prevCpId, pct, segTimeSec);
+            string prevCpId = metrics.LastCheckpointId ?? "CP0";
+            string newCpId = ContrastSpecMapping.FormatCheckpointId(cpIndex);
 
-            string nextSegment = ContrastSpecMapping.ResolveActiveSegmentId(activeLevelId, cpIndex, metrics.NewtonZoneEntered);
-            if (!string.Equals(nextSegment, activeSegmentId, StringComparison.Ordinal))
-            {
-                CloseActiveChallenge("clear");
-                activeSegmentId = nextSegment;
-                BeginSegmentChallenge(activeSegmentId, isRespawnAttempt: false);
-            }
+            metrics.CheckpointIndex = cpIndex;
+            metrics.LastCheckpointId = newCpId;
+            metrics.CheckpointReachedCount++;
+
+            RecordSubEvent("checkpoint_reached", $"{newCpId}|{prevCpId}|{cpIndex}");
         }
 
-        private void OnLevelWonObserved()
+        private void OnPlayerDiedObserved(PlayerController pc)
         {
             if (!hasActiveLevel || levelClosed)
                 return;
 
-            levelClosed = true;
-            CloseActiveChallenge("clear");
+            FlushOpenPhaseTune();
 
-            EmitLevelFinish();
-            EmitLevelTrack("end", "win", "goal_reached");
+            Vector2 pos = pc != null ? (Vector2)pc.transform.position : metrics.LastUnityPos;
+            metrics.LastUnityPos = pos;
+            metrics.WorldXHtml = ContrastSpecMapping.ToHtmlWorldX(pos.x);
+            metrics.WorldYHtml = ContrastSpecMapping.ToHtmlWorldY(pos.y);
+            if (pc != null)
+            {
+                metrics.PhaseRad = PlayerController.WrapPhase(pc.CurrentPhase);
+                metrics.Intensity = pc.CurrentIntensity;
+                metrics.PhaseState = ContrastSpecMapping.FormatPhaseState(metrics.Intensity);
+            }
+
+            string cause = (pc != null && pc.State == PlayerState.Stuck && pos.y > activeKillY + 0.5f)
+                ? "crush"
+                : "void";
+
+            if (metrics.HasActiveJump)
+            {
+                RecordSubEvent(
+                    "jump_fail",
+                    $"{metrics.ActiveJumpId}|{ContrastSpecMapping.FormatFloat(metrics.JumpAirTimeSec, 2)}|{cause}");
+                metrics.HasActiveJump = false;
+            }
+
+            metrics.DeathCount++;
+            string deathId = $"D{metrics.DeathCount:D2}";
+            metrics.PendingDeathId = deathId;
+            metrics.DeathRealtime = Time.realtimeSinceStartup;
+            metrics.WaitingForRespawn = true;
+
+            string causeObjectId = cause == "crush" ? FindOverlappingSolidObjectId(pc, pos) : "null";
+            string newtonStepStr = GetNewtonStepOrNullString();
+
+            RecordSubEvent(
+                "player_death",
+                $"{deathId}|{cause}|{metrics.LastCheckpointId}|{ContrastSpecMapping.FormatFloat(metrics.WorldXHtml, 1)}|{ContrastSpecMapping.FormatFloat(metrics.WorldYHtml, 1)}|{ContrastSpecMapping.FormatFloat(metrics.PhaseRad, 3)}|{ContrastSpecMapping.FormatFloat(metrics.Intensity, 3)}|{metrics.PhaseState}|{metrics.LastGroundedObjectId ?? "null"}|{causeObjectId}|{newtonStepStr}");
         }
+
+        private void OnPlayerRespawnedObserved(PlayerController pc)
+        {
+            metrics.WaitingForRespawn = false;
+            metrics.RespawnCount++;
+            float respawnDelay = Mathf.Max(0.01f, Time.realtimeSinceStartup - metrics.DeathRealtime);
+
+            if (pc != null)
+            {
+                Vector2 pos = pc.transform.position;
+                metrics.LastUnityPos = pos;
+                metrics.WorldXHtml = ContrastSpecMapping.ToHtmlWorldX(pos.x);
+                metrics.WorldYHtml = ContrastSpecMapping.ToHtmlWorldY(pos.y);
+                metrics.PhaseRad = PlayerController.WrapPhase(pc.CurrentPhase);
+                metrics.Intensity = pc.CurrentIntensity;
+                metrics.PhaseState = ContrastSpecMapping.FormatPhaseState(metrics.Intensity);
+            }
+
+            metrics.SyncJumpsCounterAfterRespawn(pc);
+            string deathId = metrics.PendingDeathId ?? $"D{metrics.DeathCount:D2}";
+            string newtonStepStr = GetNewtonStepOrNullString();
+
+            RecordSubEvent(
+                "respawn",
+                $"{deathId}|{metrics.LastCheckpointId}|{ContrastSpecMapping.FormatFloat(metrics.PhaseRad, 3)}|{ContrastSpecMapping.FormatFloat(metrics.Intensity, 3)}|{metrics.PhaseState}|{newtonStepStr}|{ContrastSpecMapping.FormatFloat(respawnDelay, 2)}");
+        }
+
+        private string FindOverlappingSolidObjectId(PlayerController pc, Vector2 pos)
+        {
+            Vector2 pSize = pc != null ? pc.PlayerSize : Vector2.one;
+            Rect pRect = new Rect(pos.x - pSize.x * 0.5f, pos.y - pSize.y * 0.5f, pSize.x, pSize.y);
+            for (int i = 0; i < ColorPlatform.All.Count; i++)
+            {
+                ColorPlatform plat = ColorPlatform.All[i];
+                if (plat != null && pRect.Overlaps(plat.GetAabb()))
+                    return ContrastSpecMapping.ResolveHtmlObjectId(activeLevelId, plat);
+            }
+            return "null";
+        }
+
+        // ──────────────────────────────────────────────────────────────
+        // Collectibles (collectible_seen, collectible_pickup)
+        // ──────────────────────────────────────────────────────────────
 
         private void ObserveCollectibles(PlayerController pc)
         {
@@ -527,7 +819,8 @@ namespace Contrast.Telemetry
                 return;
 
             UnityEngine.Camera cam = UnityEngine.Camera.main;
-            Vector2 pPos = pc.transform.position;
+            if (cam == null)
+                return;
 
             for (int i = 0; i < QuangDiemItem.All.Count; i++)
             {
@@ -535,105 +828,50 @@ namespace Contrast.Telemetry
                 if (item == null || item.IsCollected)
                     continue;
 
-                string specId = ResolveCollectibleSpecId(item, i + 1);
-                Vector2 iPos = item.Position;
+                string colId = ResolveCollectibleConfigId(item, i + 1);
+                if (metrics.CollectibleOwnedStartIds.Contains(colId) || metrics.CollectibleOwnedIds.Contains(colId))
+                    continue;
 
-                if (cam != null && !metrics.SeenCollectibles.Contains(specId))
+                if (!metrics.SeenCollectiblesInAttempt.Contains(colId))
                 {
-                    Vector3 vp = cam.WorldToViewportPoint(iPos);
+                    Vector3 vp = cam.WorldToViewportPoint(item.Position);
                     if (vp.z > 0f && vp.x >= 0f && vp.x <= 1f && vp.y >= 0f && vp.y <= 1f)
                     {
-                        metrics.SeenCollectibles.Add(specId);
-                        EmitCollectibleEvent("collectible_seen", specId, item.ItemId, iPos);
+                        metrics.SeenCollectiblesInAttempt.Add(colId);
+                        RecordSubEvent("collectible_seen", $"{colId}|{metrics.LastCheckpointId}");
                     }
-                }
-
-                if (ContrastSpecMapping.IsSecretBranchCollectible(specId) &&
-                    !metrics.EnteredSecretRoutes.Contains(specId) &&
-                    Vector2.Distance(pPos, iPos) <= 5.0f)
-                {
-                    metrics.EnteredSecretRoutes.Add(specId);
-                    EmitCollectibleEvent("route_enter", specId, item.ItemId, iPos);
                 }
             }
         }
 
         private void HandleCollectibleCollected(QuangDiemItem item)
         {
-            if (item == null || !hasActiveLevel)
+            if (item == null || !hasActiveLevel || levelClosed)
                 return;
 
-            metrics.CollectiblesCollected = QuangDiemItem.CollectedCount;
-            if (QuangDiemItem.TotalCount > totalCollectibles)
-                totalCollectibles = QuangDiemItem.TotalCount;
+            PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
+            if (pc != null && pc.IsTestModeActive)
+                return;
 
-            string specId = ResolveCollectibleSpecId(item, QuangDiemItem.CollectedCount);
-            EmitCollectibleEvent("collectible_pickup", specId, item.ItemId, item.BasePosition);
+            string colId = ResolveCollectibleConfigId(item, QuangDiemItem.CollectedCount);
+            if (!metrics.CollectibleNewIds.Contains(colId) && !metrics.CollectibleOwnedStartIds.Contains(colId))
+                metrics.CollectibleNewIds.Add(colId);
+            if (!metrics.CollectibleOwnedIds.Contains(colId))
+                metrics.CollectibleOwnedIds.Add(colId);
+
+            if (!persistentOwnedCollectiblesByLevel.TryGetValue(activeLevelId, out HashSet<string> ownedSet))
+            {
+                ownedSet = new HashSet<string>(StringComparer.Ordinal);
+                persistentOwnedCollectiblesByLevel[activeLevelId] = ownedSet;
+            }
+            ownedSet.Add(colId);
+
+            RecordSubEvent("collectible_pickup", $"{colId}|{metrics.LastCheckpointId}|{metrics.CollectibleOwnedIds.Count}");
         }
 
-        private void ObserveObstacles(PlayerController pc)
-        {
-            if (!hasActiveLevel || levelClosed || ColorPlatform.All.Count == 0)
-                return;
-
-            Vector2 pPos = pc.transform.position;
-            float approach = Settings.obstacleApproachRadius;
-
-            // Check exit/pass of active obstacle
-            if (!string.IsNullOrEmpty(metrics.ActiveObstacleId))
-            {
-                ColorPlatform activePlat = null;
-                for (int i = 0; i < ColorPlatform.All.Count; i++)
-                {
-                    if (ColorPlatform.All[i] != null && ColorPlatform.All[i].name == metrics.ActiveObstacleId)
-                    {
-                        activePlat = ColorPlatform.All[i];
-                        break;
-                    }
-                }
-
-                if (activePlat != null)
-                {
-                    float rightEdge = activePlat.Position.x + activePlat.Size.x * 0.5f;
-                    if (pPos.x > rightEdge + 0.5f && pc.State != PlayerState.Dead)
-                    {
-                        string obsId = metrics.ActiveObstacleId;
-                        string obsType = metrics.ActiveObstacleType ?? "other";
-                        int attemptIdx = metrics.ObstacleAttemptCounts.TryGetValue(obsId, out int c) ? c : 1;
-                        if (metrics.PassActiveObstacle(out float timeToPass))
-                            EmitObstacleTrack(obsId, obsType, "obstacle_pass", attemptIdx, timeToPass, null, pPos.x, pPos.y);
-                    }
-                }
-                return;
-            }
-
-            // Detect entering a new obstacle (moving platforms & vertical doors/walls)
-            for (int i = 0; i < ColorPlatform.All.Count; i++)
-            {
-                ColorPlatform plat = ColorPlatform.All[i];
-                if (plat == null)
-                    continue;
-
-                string obsType = ContrastSpecMapping.ClassifyObstacleType(plat);
-                if (obsType == "other")
-                    continue;
-
-                string obsId = plat.name;
-                if (metrics.PassedObstacles.Contains(obsId))
-                    continue;
-
-                Vector2 center = plat.Position;
-                Vector2 half = plat.Size * 0.5f;
-                if (pPos.x >= center.x - half.x - approach &&
-                    pPos.x <= center.x + half.x + 0.25f &&
-                    Mathf.Abs(pPos.y - center.y) <= Mathf.Max(2.5f, half.y + 1.5f))
-                {
-                    int obsAttempt = metrics.EnterObstacle(obsId, obsType);
-                    EmitObstacleTrack(obsId, obsType, "obstacle_enter", obsAttempt, 0f, null, pPos.x, pPos.y);
-                    break;
-                }
-            }
-        }
+        // ──────────────────────────────────────────────────────────────
+        // Newton Measurement (newton_enter, newton_shot, newton_lock, newton_complete)
+        // ──────────────────────────────────────────────────────────────
 
         private void ObserveNewtonFinale(PlayerController pc)
         {
@@ -647,490 +885,212 @@ namespace Contrast.Telemetry
             if (!ReferenceEquals(newton, observedNewton))
             {
                 observedNewton = newton;
-                prevNewtonDockActive = newton.DockActive;
                 prevNewtonMarkSeq = newton.MarkEventSequence;
                 prevNewtonStep = newton.CurrentStep;
             }
 
-            Vector2 playerPos = pc != null ? (Vector2)pc.transform.position : metrics.LastPos;
+            metrics.NewtonDockActive = newton.DockActive;
+            metrics.NewtonStep = ContrastSpecMapping.FormatNewtonStep(newton.CurrentStep);
 
-            if (newton.IsZoneActive && !metrics.NewtonZoneEntered)
+            // 1. newton_enter
+            if (newton.IsZoneActive && !metrics.NewtonEnterLogged)
             {
-                metrics.NewtonZoneEntered = true;
-                metrics.NewtonEnterTracked = true;
-
-                CloseActiveChallenge("clear");
-                activeSegmentId = ContrastSpecMapping.ResolveNewtonChallengeId(activeLevelId);
-                BeginSegmentChallenge(activeSegmentId, isRespawnAttempt: false);
+                metrics.NewtonEnterLogged = true;
+                metrics.NewtonEnterTimeSec = metrics.LevelElapsedSec;
+                metrics.NewtonState = "in_progress";
+                RecordSubEvent(
+                    "newton_enter",
+                    $"{metrics.NewtonI}|{metrics.NewtonK}|{metrics.NewtonOrbitStart}|{metrics.LastCheckpointId}|{ContrastSpecMapping.FormatFloat(metrics.LevelElapsedSec, 2)}");
             }
 
-            if (newton.DockActive && !prevNewtonDockActive)
-            {
-                prevNewtonDockActive = true;
-                metrics.NewtonDocked = true;
-            }
-
+            // 2. newton_shot & newton_lock
             if (newton.MarkEventSequence != prevNewtonMarkSeq)
             {
                 prevNewtonMarkSeq = newton.MarkEventSequence;
-                bool accepted = newton.CurrentStep != prevNewtonStep;
-                int targetIndex = (int)prevNewtonStep + 1;
-                string stepChallengeId = ContrastSpecMapping.ResolveNewtonStepChallengeId(prevNewtonStep);
-                string reason = accepted ? $"TARGET_{targetIndex}_LOCKED" : newton.LastMarkRejectionReason;
+                bool locked = newton.CurrentStep != prevNewtonStep;
+                NewtonFinaleStep attemptedStep = prevNewtonStep;
+                string stepStr = ContrastSpecMapping.FormatNewtonStep(attemptedStep) ?? "KP";
+                string expectedRail = attemptedStep == NewtonFinaleStep.CaptureI ? "I" : "K";
 
-                ComputeNewtonAttemptAccuracy(newton, targetIndex, accepted, out float dist, out float tol, out int accuracy);
-                metrics.RecordNewtonAttempt(targetIndex, accepted, accuracy);
+                string currentRail = "null";
+                string railAngleStr = "null";
+                if (pc != null && pc.IsGrounded && pc.GroundedPlatform != null)
+                {
+                    if (pc.GroundedPlatform == newton.PlatformK)
+                    {
+                        currentRail = "K";
+                        railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, newton.PlatformK), 3);
+                    }
+                    else if (pc.GroundedPlatform == newton.PlatformI)
+                    {
+                        currentRail = "I";
+                        railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, newton.PlatformI), 3);
+                    }
+                }
+                else if (locked)
+                {
+                    currentRail = expectedRail;
+                    ColorPlatform railPlat = expectedRail == "K" ? newton.PlatformK : newton.PlatformI;
+                    railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, railPlat), 3);
+                }
 
-                EmitNewtonShot(stepChallengeId, accepted, reason, accuracy, dist, tol, playerPos);
-                if (accepted)
-                    EmitNewtonLock(newton, stepChallengeId, accuracy);
+                string errorPxStr = "null";
+                string tolPxStr = "null";
+                int accuracyPct = 100;
+
+                if (attemptedStep == NewtonFinaleStep.CaptureI && currentRail == "I" && newton.PlatformI != null)
+                {
+                    float rI = newton.GetRadiusForOrder(newton.FringeOrderI);
+                    Vector2 targetI = newton.CenterO - newton.AxisU * rI;
+                    float distUnits = Vector2.Distance(newton.PlatformI.transform.position, targetI);
+                    float errPx = distUnits * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                    float tolPx = newton.ToleranceI * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                    errorPxStr = ContrastSpecMapping.FormatFloat(errPx, 1);
+                    tolPxStr = ContrastSpecMapping.FormatFloat(tolPx, 0);
+                    if (newton.ToleranceI > 0f)
+                        accuracyPct = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(distUnits / newton.ToleranceI))));
+                }
+                else if (attemptedStep == NewtonFinaleStep.CaptureKp && currentRail == "K" && newton.PlatformK != null)
+                {
+                    float rK = newton.GetRadiusForOrder(newton.FringeOrderK);
+                    Vector2 targetKp = newton.CenterO - newton.AxisU * rK;
+                    float distUnits = Vector2.Distance(newton.PlatformK.transform.position, targetKp);
+                    float errPx = distUnits * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                    float tolPx = newton.ToleranceKp * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                    errorPxStr = ContrastSpecMapping.FormatFloat(errPx, 1);
+                    tolPxStr = ContrastSpecMapping.FormatFloat(tolPx, 0);
+                    if (newton.ToleranceKp > 0f)
+                        accuracyPct = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(distUnits / newton.ToleranceKp))));
+                }
+
+                string outcome;
+                if (locked)
+                    outcome = "locked";
+                else if (currentRail == "null")
+                    outcome = "not_on_rail";
+                else if (!string.Equals(currentRail, expectedRail, StringComparison.Ordinal))
+                    outcome = "wrong_rail";
+                else
+                    outcome = "misaligned";
+
+                metrics.NewtonShotCount++;
+                if (!locked)
+                    metrics.NewtonWrongShotCount++;
+
+                RecordSubEvent(
+                    "newton_shot",
+                    $"{stepStr}|{currentRail}|{expectedRail}|{railAngleStr}|{errorPxStr}|{tolPxStr}|{outcome}");
+
+                if (locked)
+                {
+                    if (!metrics.NewtonLockedSteps.Contains(stepStr))
+                        metrics.NewtonLockedSteps.Add(stepStr);
+
+                    float axisAngleRad = ComputeAxisAngleRad(newton.AxisU);
+                    metrics.NewtonAxisAngleRad = axisAngleRad;
+
+                    Vector2 lockedPointUnity = attemptedStep == NewtonFinaleStep.CaptureK
+                        ? newton.PointK
+                        : (attemptedStep == NewtonFinaleStep.CaptureI ? newton.PointI : newton.PointKp);
+                    float targetXHtml = ContrastSpecMapping.ToHtmlWorldX(lockedPointUnity.x);
+                    float targetYHtml = ContrastSpecMapping.ToHtmlWorldY(lockedPointUnity.y);
+
+                    string lockErrStr = attemptedStep == NewtonFinaleStep.CaptureK ? "null" : errorPxStr;
+                    string lockAccStr = attemptedStep == NewtonFinaleStep.CaptureK ? "null" : accuracyPct.ToString(CultureInfo.InvariantCulture);
+
+                    RecordSubEvent(
+                        "newton_lock",
+                        $"{stepStr}|{expectedRail}|{ContrastSpecMapping.FormatFloat(targetXHtml, 1)}|{ContrastSpecMapping.FormatFloat(targetYHtml, 1)}|{ContrastSpecMapping.FormatFloat(axisAngleRad, 3)}|{lockErrStr}|{lockAccStr}");
+                }
             }
 
-            if (newton.CurrentStep >= NewtonFinaleStep.Reveal && prevNewtonStep < NewtonFinaleStep.Reveal)
+            // 3. newton_complete (when all 3 markers are locked and reveal begins)
+            if (newton.CurrentStep >= NewtonFinaleStep.Reveal && !metrics.NewtonCompleteLogged)
             {
-                metrics.NewtonCompleted = true;
-                CloseActiveChallenge("clear");
+                metrics.NewtonCompleteLogged = true;
+                metrics.NewtonState = newton.CurrentStep == NewtonFinaleStep.Complete ? "completed" : "reveal";
+                metrics.NewtonStep = null;
+                metrics.NewtonBMm = newton.MeasuredB_mm;
+                metrics.NewtonbMm = newton.Measuredb_mm;
+                metrics.NewtonLambdaNm = newton.CalculatedLambda_nm;
+
+                float newtonDurationS = Mathf.Max(0.01f, metrics.LevelElapsedSec - metrics.NewtonEnterTimeSec);
+                RecordSubEvent(
+                    "newton_complete",
+                    $"{metrics.NewtonI}|{metrics.NewtonK}|{ContrastSpecMapping.FormatFloat(newton.MeasuredB_mm, 3)}|{ContrastSpecMapping.FormatFloat(newton.Measuredb_mm, 3)}|{ContrastSpecMapping.FormatFloat(newton.CalculatedLambda_nm, 1)}|{ContrastSpecMapping.FormatFloat(newtonDurationS, 2)}");
+            }
+            else if (newton.CurrentStep == NewtonFinaleStep.Complete)
+            {
+                metrics.NewtonState = "completed";
+                metrics.NewtonStep = null;
             }
 
             prevNewtonStep = newton.CurrentStep;
         }
 
+        private static float ComputeOrbitAngleRad(EasyNewtonFinaleController newton, ColorPlatform railPlat)
+        {
+            if (newton == null || railPlat == null)
+                return 0f;
+            Vector2 d = (Vector2)railPlat.transform.position - newton.CenterO;
+            // Convert Unity (x, y) to HTML canvas angle (x right, y down) in [0, 2pi)
+            float angle = Mathf.Atan2(-d.y, d.x);
+            if (angle < 0f)
+                angle += Mathf.PI * 2f;
+            return angle;
+        }
+
+        private static float ComputeAxisAngleRad(Vector2 axisU)
+        {
+            float angle = Mathf.Atan2(-axisU.y, axisU.x);
+            if (angle < 0f)
+                angle += Mathf.PI * 2f;
+            return angle;
+        }
+
+        private string GetNewtonStepOrNullString()
+        {
+            if (metrics.NewtonState == "in_progress" && !string.IsNullOrEmpty(metrics.NewtonStep))
+                return metrics.NewtonStep;
+            return "null";
+        }
+
         // ──────────────────────────────────────────────────────────────
-        // Spec Event Emitters (FormLog Platformer + Mapping Checkpoint)
+        // TrackingLog SDK Wiring & Helpers
         // ──────────────────────────────────────────────────────────────
 
-        private void EmitSessionTrack(string actionName, bool includeDeviceMetadata, bool ended)
+        private void RecordSubEvent(string eventName, string value)
         {
-            long nowMs = NowUnixMs();
-            Send(NewEvent("session_track", includeDeviceMetadata)
-                .Set("action_name", actionName)
-                .Set("start_time", sessionStartUnixMs)
-                .Set("end_time", ended ? (long?)nowMs : null)
-                .Set("duration", activeSessionDurationSec));
-        }
-
-        private void EmitLevelTrack(string actionName, string actionType, string finishReason)
-        {
-            bool isStartOrRetry = actionName == "start" || actionName == "retry";
-            long nowMs = NowUnixMs();
-            float maxProgress = actionType == "win" ? 1f : metrics.MaxProgress01;
-
-            TelemetryEvent evt = NewEvent("level_track", includeDeviceMetadata: false)
-                .Set("attempt_id", currentAttempt)
-                .Set("level_id", activeLevelId)
-                .Set("level_version", Settings.levelVersion ?? "1.0")
-                .Set("action_name", actionName)
-                .Set("action_type", isStartOrRetry ? null : actionType)
-                .Set("start_time", metrics.LevelStartUnixMs)
-                .Set("end_time", isStartOrRetry ? (long?)null : nowMs)
-                .Set("duration", metrics.LevelElapsedSec)
-                .Set("death_count", metrics.DeathCount)
-                .Set("respawn_count", metrics.RespawnCount)
-                .Set("checkpoint_reached", metrics.DistinctCheckpointsReached)
-                .Set("last_checkpoint_id", metrics.ActiveCheckpointId)
-                .Set("max_progress", maxProgress)
-                .Set("finish_reason", isStartOrRetry ? null : finishReason);
-
-            Send(evt);
-        }
-
-        private void EmitCheckpointTrack(
-            string cpId,
-            int cpIndex,
-            string prevCpId,
-            float progressPercent,
-            float timeFromPreviousCp)
-        {
-            Send(NewEvent("checkpoint_track", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("checkpoint_id", cpId)
-                .Set("checkpoint_index", cpIndex)
-                .Set("previous_checkpoint_id", prevCpId)
-                .Set("progress_percent", progressPercent)
-                .Set("time_from_level_start", metrics.LevelElapsedSec)
-                .Set("time_from_previous_cp", timeFromPreviousCp));
-        }
-
-        private void EmitMovementTrack(string actionName, string direction, float moveDuration, float worldX)
-        {
-            Send(NewEvent("movement_track", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("action_name", actionName)
-                .Set("direction", direction ?? "none")
-                .Set("move_duration", moveDuration)
-                .Set("world_x", worldX));
-        }
-
-        private void EmitJumpTrack(
-            string actionName,
-            int jumpId,
-            Vector2 takeoff,
-            string landingObjectId,
-            float airTime,
-            float horizontalDist,
-            int isSuccess)
-        {
-            Send(NewEvent("jump_track", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("jump_id", jumpId)
-                .Set("action_name", actionName)
-                .Set("jump_type", "normal")
-                .Set("takeoff_x", takeoff.x)
-                .Set("takeoff_y", takeoff.y)
-                .Set("landing_object_id", landingObjectId)
-                .Set("air_time", airTime)
-                .Set("horizontal_distance", horizontalDist)
-                .Set("is_success", isSuccess));
-        }
-
-        private void EmitObstacleTrack(
-            string obstacleId,
-            string obstacleType,
-            string actionName,
-            int attemptIndex,
-            float timeToPass,
-            string failureReason,
-            float worldX,
-            float worldY)
-        {
-            Send(NewEvent("obstacle_track", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("obstacle_id", obstacleId)
-                .Set("obstacle_type", obstacleType)
-                .Set("action_name", actionName)
-                .Set("attempt_index", attemptIndex)
-                .Set("time_to_pass", timeToPass)
-                .Set("failure_reason", failureReason)
-                .Set("world_x", worldX)
-                .Set("world_y", worldY));
-        }
-
-        private void EmitChallengeTrack(string actionName, long endTimeMsOrZero)
-        {
-            if (string.IsNullOrEmpty(metrics.ActiveChallengeId))
+            if (string.IsNullOrEmpty(eventName))
                 return;
 
-            Send(NewEvent("challenge_track", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("challenge_id", metrics.ActiveChallengeId)
-                .Set("action_name", actionName)
-                .Set("challenge_attempt_id", metrics.ActiveChallengeAttemptId)
-                .Set("attempt_index", metrics.ActiveChallengeAttemptIndex)
-                .Set("start_time", metrics.ActiveChallengeStartMs)
-                .Set("end_time", endTimeMsOrZero > 0 ? (long?)endTimeMsOrZero : null)
-                .Set("duration", metrics.ActiveChallengeElapsedSec)
-                .Set("death_count", metrics.ActiveChallengeDeaths));
-        }
-
-        private void EmitPlayerDeath(string cause, Vector2 pos)
-        {
-            Send(NewEvent("player_death", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("cause", cause)
-                .Set("obstacle_id", metrics.ActiveObstacleId)
-                .Set("world_x", pos.x)
-                .Set("world_y", pos.y)
-                .Set("last_safe_object_id", metrics.LastSupportedPlatform)
-                .Set("checkpoint_id", metrics.ActiveCheckpointId)
-                .Set("time_from_level_start", metrics.LevelElapsedSec));
-        }
-
-        private void EmitRespawnTrack(float respawnDelay)
-        {
-            Send(NewEvent("respawn_track", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("checkpoint_id", metrics.DeathCheckpointId)
-                .Set("death_id", metrics.PendingDeathId)
-                .Set("respawn_delay", respawnDelay)
-                .Set("action_name", "respawn"));
-        }
-
-        private void EmitLevelFinish()
-        {
-            Send(NewEvent("level_finish", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("action_name", "goal_reached")
-                .Set("total_duration", metrics.LevelElapsedSec)
-                .Set("total_death", metrics.DeathCount)
-                .Set("total_jump", metrics.TotalJumps)
-                .Set("total_checkpoint", metrics.DistinctCheckpointsReached)
-                .Set("total_obstacle_pass", metrics.TotalObstaclesPassed)
-                .Set("completion_percent", 100f));
-        }
-
-        private void EmitPauseTrack(bool paused, float pauseDuration)
-        {
-            Send(NewEvent("pause_track", includeDeviceMetadata: false)
-                .Set("level_id", hasActiveLevel ? activeLevelId : null)
-                .Set("attempt_id", hasActiveLevel ? (int?)currentAttempt : null)
-                .Set("action_name", paused ? "pause" : "resume")
-                .Set("pause_duration", paused ? 0f : pauseDuration));
-        }
-
-        private void EmitCollectibleEvent(string actionName, string specCollectibleId, string rawId, Vector2 pos)
-        {
-            Send(NewEvent(actionName, includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("collectible_id", specCollectibleId)
-                .Set("raw_id", rawId ?? string.Empty)
-                .Set("world_x", pos.x)
-                .Set("world_y", pos.y)
-                .Set("collected_count", metrics.CollectiblesCollected)
-                .Set("total_count", totalCollectibles)
-                .Set("time_from_level_start", metrics.LevelElapsedSec));
-        }
-
-        private void EmitNewtonShot(
-            string stepChallengeId,
-            bool accepted,
-            string reason,
-            int accuracy,
-            float dist,
-            float tol,
-            Vector2 pos)
-        {
-            Send(NewEvent("newton_shot", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("challenge_id", stepChallengeId)
-                .Set("accepted", accepted)
-                .Set("reason", reason ?? "NONE")
-                .Set("accuracy", accuracy)
-                .Set("dist", dist)
-                .Set("tol", tol)
-                .Set("world_x", pos.x)
-                .Set("world_y", pos.y));
-        }
-
-        private void EmitNewtonLock(EasyNewtonFinaleController newton, string stepChallengeId, int accuracy)
-        {
-            TelemetryEvent evt = NewEvent("newton_lock", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("challenge_id", stepChallengeId)
-                .Set("accuracy", accuracy)
-                .Set("time_from_newton_enter", metrics.NewtonElapsedSec);
-
-            if (stepChallengeId == "N-KP" && newton != null)
+            EnsureTrackingSdkInitialized();
+            if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
             {
-                evt.Set("calc_lambda_nm", newton.CalculatedLambda_nm)
-                   .Set("source_lambda_nm", newton.SourceLambda);
+                TrackingLog.TrackLevelEvent(eventName, value ?? string.Empty);
             }
-
-            Send(evt);
         }
 
-        private void EmitPlayerStuck(PlayerController pc)
+        private void HandleSdkPayloadCaptured(CapturedLogEntry entry)
         {
-            float now = Time.realtimeSinceStartup;
-            if (now - lastStuckRealtime < Settings.stuckCooldownSec)
+            if (entry == null || string.IsNullOrEmpty(entry.JsonBody))
                 return;
 
-            lastStuckRealtime = now;
-            Vector2 pos = pc.transform.position;
-            Send(NewEvent("player_stuck", includeDeviceMetadata: false)
-                .Set("level_id", activeLevelId)
-                .Set("attempt_id", currentAttempt)
-                .Set("segment_id", activeSegmentId)
-                .Set("world_x", pos.x)
-                .Set("world_y", pos.y)
-                .Set("stuck_duration", metrics.TotalStuckDurationSec)
-                .Set("checkpoint_id", metrics.ActiveCheckpointId));
-        }
-
-        private void BeginSegmentChallenge(string challengeId, bool isRespawnAttempt)
-        {
-            if (string.IsNullOrEmpty(challengeId))
-                return;
-
-            long nowMs = NowUnixMs();
-            metrics.BeginChallenge(challengeId, nowMs, out bool isFirstEnter);
-            if (isFirstEnter && !isRespawnAttempt)
-                EmitChallengeTrack("enter", 0);
-            EmitChallengeTrack("attempt_start", 0);
-        }
-
-        private void CloseActiveChallenge(string finalActionName)
-        {
-            if (string.IsNullOrEmpty(metrics.ActiveChallengeId))
-                return;
-
-            EmitChallengeTrack(finalActionName, NowUnixMs());
-        }
-
-        // ──────────────────────────────────────────────────────────────
-        // Payload Construction & Network Transport
-        // ──────────────────────────────────────────────────────────────
-
-        private TelemetryEvent NewEvent(string action, bool includeDeviceMetadata)
-        {
-            TelemetryConfig.ApplySettings(Settings);
-            TelemetrySettings s = Settings;
-            long nowMs = NowUnixMs();
-            string effectiveUser = !string.IsNullOrEmpty(s.overrideUserId)
-                ? s.overrideUserId
-                : (!string.IsNullOrEmpty(userId) ? userId : s.defaultUserFallback);
-            string effectiveUserName = !string.IsNullOrEmpty(userName)
-                ? userName
-                : (!string.IsNullOrEmpty(s.userName) ? s.userName : effectiveUser);
-
-            TelemetryEvent evt = reusableEvent.Clear(action)
-                .Set("game_id", s.gameId)
-                .Set("collection", s.collection)
-                .Set("action", action)
-                .Set("user", effectiveUser)
-                .Set("session_id", sessionId ?? string.Empty)
-                .Set("timestamp", nowMs);
-
-            if (includeDeviceMetadata || !s.sendDeviceMetadataOnlyOnSessionStart)
-            {
-                evt.Set("user_id", effectiveUser)
-                   .Set("user_name", effectiveUserName)
-                   .Set("game_version", !string.IsNullOrEmpty(Application.version) ? Application.version : "1.0.0")
-                   .Set("build_id", s.buildId ?? "build_01")
-                   .Set("platform", UnityEnvironmentCollector.NormalizePlatform(Application.platform))
-                   .Set("device_model", SystemInfo.deviceModel ?? string.Empty)
-                   .Set("os_version", SystemInfo.operatingSystem ?? string.Empty)
-                   .Set("country", s.country ?? "VN");
-            }
-
-            if (s.extraGlobalFields != null)
-            {
-                for (int i = 0; i < s.extraGlobalFields.Length; i++)
-                {
-                    TelemetrySettings.CustomField cf = s.extraGlobalFields[i];
-                    if (!string.IsNullOrEmpty(cf.key))
-                        evt.Set(cf.key.Trim(), cf.value ?? string.Empty);
-                }
-            }
-
-            return evt;
-        }
-
-        private void Send(TelemetryEvent evt, bool immediate = false)
-        {
-            TelemetryConfig.ApplySettings(Settings);
-            if (evt == null || !TelemetryConfig.IsActionEnabled(evt.Action))
-                return;
-
-            string json = evt.ToJson();
-            recentPayloads.Add(json);
+            recentPayloads.Add(entry.JsonBody);
             int maxRecent = Mathf.Max(8, Settings.maxRecentPayloads);
             while (recentPayloads.Count > maxRecent)
                 recentPayloads.RemoveAt(0);
 
             if (TelemetryConfig.LogToConsole)
-                Debug.Log($"[TELEMETRY] {json}");
-
-            if (TelemetryConfig.SuppressNetworkInTests || !Application.isPlaying)
-                return;
-
-            EnsureTrackingSdkInitialized();
-            if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
-            {
-                TrackingLog.EnqueueRawPayload(Settings.collection, evt.Action, NowUnixMs(), json, immediate);
-                return;
-            }
-
-            int maxQueue = Mathf.Max(8, Settings.maxPendingQueue);
-            while (pendingPayloads.Count >= maxQueue)
-                pendingPayloads.Dequeue();
-
-            pendingPayloads.Enqueue(json);
-
-            if (!isDispatching && gameObject.activeInHierarchy)
-                StartCoroutine(DispatchQueueRoutine());
+                Debug.Log($"[TELEMETRY] {entry.JsonBody}");
         }
-
-        private IEnumerator DispatchQueueRoutine()
-        {
-            isDispatching = true;
-            try
-            {
-                while (pendingPayloads.Count > 0)
-                {
-                    string json = pendingPayloads.Dequeue();
-                    byte[] body = Encoding.UTF8.GetBytes(json);
-
-                    using (UnityWebRequest req = new UnityWebRequest(Settings.endpointUrl, UnityWebRequest.kHttpVerbPOST))
-                    {
-                        req.uploadHandler = new UploadHandlerRaw(body);
-                        req.downloadHandler = new DownloadHandlerBuffer();
-                        req.SetRequestHeader("Content-Type", "application/json");
-                        req.timeout = Mathf.Max(1, Settings.requestTimeoutSec);
-
-                        yield return req.SendWebRequest();
-
-                        if ((req.isNetworkError || req.isHttpError) && TelemetryConfig.LogToConsole)
-                            Debug.LogWarning($"[TELEMETRY] Send failed ({req.responseCode}): {req.error}");
-                    }
-
-                    if (pendingPayloads.Count > 0 && Settings.sendDelaySeconds > 0f)
-                        yield return new WaitForSecondsRealtime(Settings.sendDelaySeconds);
-                }
-            }
-            finally
-            {
-                isDispatching = false;
-            }
-        }
-
-        private void FlushPendingOnQuit()
-        {
-            if (!TelemetryConfig.Enabled || TelemetryConfig.SuppressNetworkInTests || !Application.isPlaying)
-                return;
-
-            if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
-            {
-                TrackingLog.Flush();
-            }
-
-            while (pendingPayloads.Count > 0)
-            {
-                string json = pendingPayloads.Dequeue();
-                try
-                {
-                    byte[] body = Encoding.UTF8.GetBytes(json);
-                    UnityWebRequest req = new UnityWebRequest(Settings.endpointUrl, UnityWebRequest.kHttpVerbPOST);
-                    req.uploadHandler = new UploadHandlerRaw(body);
-                    req.downloadHandler = new DownloadHandlerBuffer();
-                    req.SetRequestHeader("Content-Type", "application/json");
-                    req.timeout = Mathf.Max(1, Settings.quitFlushTimeoutSec);
-                    req.SendWebRequest();
-                }
-                catch
-                {
-                    // Best-effort on shutdown
-                }
-            }
-        }
-
-        // ──────────────────────────────────────────────────────────────
-        // Helpers
-        // ──────────────────────────────────────────────────────────────
 
         private static long NowUnixMs()
         {
             return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
 
-        private void InitializeIdentity()
+        private void InitializeIdentityAndSdk()
         {
             TelemetrySettings s = Settings;
             if (string.IsNullOrEmpty(userId))
@@ -1165,13 +1125,6 @@ namespace Contrast.Telemetry
                 userName = savedName;
             }
 
-            if (string.IsNullOrEmpty(sessionId))
-            {
-                sessionId = Guid.NewGuid().ToString("N").Substring(0, 12);
-                sessionStartUnixMs = NowUnixMs();
-                lastForegroundMarkRealtime = Time.realtimeSinceStartup;
-            }
-
             EnsureTrackingSdkInitialized();
         }
 
@@ -1184,45 +1137,51 @@ namespace Contrast.Telemetry
             string effectiveUser = !string.IsNullOrEmpty(s.overrideUserId)
                 ? s.overrideUserId
                 : (!string.IsNullOrEmpty(userId) ? userId : s.defaultUserFallback);
-            string effectiveUserName = !string.IsNullOrEmpty(userName)
-                ? userName
-                : (!string.IsNullOrEmpty(s.userName) ? s.userName : effectiveUser);
 
             if (!TrackingLog.IsInitialized)
             {
                 TrackingConfigAsset asset = Resources.Load<TrackingConfigAsset>("TrackingLogConfig");
                 TrackingConfig cfg = asset != null ? asset.ToConfig() : new TrackingConfig();
-                cfg.EndpointUrl = !string.IsNullOrEmpty(s.endpointUrl) ? s.endpointUrl : cfg.EndpointUrl;
-                cfg.GameId = !string.IsNullOrEmpty(s.gameId) ? s.gameId : cfg.GameId;
-                cfg.Collection = !string.IsNullOrEmpty(s.collection) ? s.collection : cfg.Collection;
-                cfg.UserName = effectiveUserName;
-                cfg.Country = !string.IsNullOrEmpty(s.country) ? s.country : "VN";
+                cfg.EndpointUrl = !string.IsNullOrEmpty(s.endpointUrl) ? s.endpointUrl : TrackingConfig.DefaultEndpointUrl;
+                cfg.GameId = !string.IsNullOrEmpty(s.gameId) ? s.gameId : "physic_game";
+                cfg.Collection = !string.IsNullOrEmpty(s.collection) ? s.collection : "B1Quang";
+                cfg.GameVersion = !string.IsNullOrEmpty(Application.version) ? Application.version : "1.0.0";
                 cfg.BuildId = !string.IsNullOrEmpty(s.buildId) ? s.buildId : "build_01";
-                cfg.SendDeviceMetadataOnlyOnSessionStart = s.sendDeviceMetadataOnlyOnSessionStart;
+                cfg.SendDeviceMetadataOnlyOnSessionStart = false;
                 cfg.AutoStartSession = false;
-                cfg.InProgressIntervalSeconds = 0f;
+                cfg.AutoPauseOnFocusLost = true;
+                cfg.AutoLogPauseEvents = true;
+                cfg.PersistAttemptCounts = false;
+                cfg.InProgressIntervalSeconds = 5f;
+                cfg.InProgressDeltaEventsOnly = true;
                 cfg.EnableConsoleTransport = false;
                 cfg.EnableHttpTransport = s.enabled && !TelemetryConfig.SuppressNetworkInTests;
                 cfg.RequestTimeoutSeconds = Mathf.Max(1, s.requestTimeoutSec);
                 cfg.MaxQueueSize = Mathf.Max(16, s.maxPendingQueue);
-                TrackingLog.Initialize(cfg);
-            }
 
-            if (TrackingLog.Engine != null)
-            {
-                TrackingLog.Engine.Metadata.SessionId = sessionId;
+                TrackingLog.Initialize(cfg);
+                if (TrackingLog.Engine != null)
+                {
+                    TrackingLog.Engine.OnPayloadCaptured -= HandleSdkPayloadCaptured;
+                    TrackingLog.Engine.OnPayloadCaptured += HandleSdkPayloadCaptured;
+                }
                 TrackingLog.SetUserId(effectiveUser);
-                TrackingLog.SetUserName(effectiveUserName);
-                TrackingLog.SetCountry(!string.IsNullOrEmpty(s.country) ? s.country : "VN");
+                TrackingLog.StartSession();
+                sessionId = TrackingLog.SessionId;
+            }
+            else if (TrackingLog.Engine != null)
+            {
+                TrackingLog.SetUserId(effectiveUser);
+                sessionId = TrackingLog.SessionId;
             }
         }
 
-        private string ResolveCollectibleSpecId(QuangDiemItem item, int fallbackOrdinal)
+        private string ResolveCollectibleConfigId(QuangDiemItem item, int fallbackOrdinal)
         {
             int ord = fallbackOrdinal;
             if (!string.IsNullOrEmpty(item.ItemId) && collectibleOrdinalByRawId.TryGetValue(item.ItemId, out int idx))
                 ord = idx;
-            return ContrastSpecMapping.ResolveCollectibleId(activeLevelId, item.ItemId, ord);
+            return ContrastSpecMapping.ResolveCollectibleConfigId(activeLevelId, item.ItemId, ord);
         }
 
         private int ResolveCheckpointIndex(Vector2 cpPos)
@@ -1239,38 +1198,7 @@ namespace Contrast.Telemetry
                     bestIndex = i + 1;
                 }
             }
-            return bestIndex > 0 ? bestIndex : (metrics.ActiveCheckpointIndex + 1);
-        }
-
-        private static float ComputeLevelEndX(LevelData data, Vector2 spawnPos)
-        {
-            float maxX = spawnPos.x + 10f;
-            if (data.newton != null && data.newton.k > 0)
-                maxX = Mathf.Max(maxX, data.newton.cx / 64f);
-            else if (LevelLoader.IsEasyLevel(data))
-                maxX = Mathf.Max(maxX, 61.0f);
-
-            if (data.end != null && data.end.position != null)
-                maxX = Mathf.Max(maxX, data.end.position.x);
-
-            if (data.checkPoint != null)
-            {
-                for (int i = 0; i < data.checkPoint.Length; i++)
-                {
-                    if (data.checkPoint[i] != null && data.checkPoint[i].position != null)
-                        maxX = Mathf.Max(maxX, data.checkPoint[i].position.x);
-                }
-            }
-
-            if (data.platforms != null)
-            {
-                for (int i = 0; i < data.platforms.Length; i++)
-                {
-                    if (data.platforms[i] != null && data.platforms[i].position != null)
-                        maxX = Mathf.Max(maxX, data.platforms[i].position.x);
-                }
-            }
-            return maxX;
+            return bestIndex > 0 ? bestIndex : (metrics.CheckpointIndex + 1);
         }
 
         private static string ResolveNormalizedLevelId(GameManager gm, LevelData data)
@@ -1278,53 +1206,17 @@ namespace Contrast.Telemetry
             if (data != null && !string.IsNullOrEmpty(data.levelId))
                 return ContrastSpecMapping.NormalizeLevelId(data.levelId);
 
-            if (gm.CurrentLevelSource != null)
+            if (gm != null && gm.CurrentLevelSource != null)
             {
                 string path = gm.CurrentLevelSource.ResourcePath ?? gm.CurrentLevelSource.FilePath;
                 if (!string.IsNullOrEmpty(path))
                     return ContrastSpecMapping.NormalizeLevelId(Path.GetFileNameWithoutExtension(path));
             }
 
-            if (gm.CurrentCampaignIndex >= 0)
+            if (gm != null && gm.CurrentCampaignIndex >= 0)
                 return ContrastSpecMapping.NormalizeLevelId($"L{(gm.CurrentCampaignIndex + 1):D2}");
 
-            return "custom_level";
-        }
-
-        private static void ComputeNewtonAttemptAccuracy(
-            EasyNewtonFinaleController newton,
-            int targetIndex,
-            bool accepted,
-            out float dist,
-            out float tol,
-            out int accuracy)
-        {
-            dist = -1f;
-            tol = 0f;
-            accuracy = accepted ? 100 : 0;
-
-            if (targetIndex == 2)
-            {
-                tol = newton.ToleranceI;
-                if (newton.PlatformI != null && newton.HasK)
-                {
-                    Vector2 targetPos = accepted ? newton.PointI : (newton.CenterO - newton.AxisU * Vector2.Distance(newton.CenterO, newton.PlatformI.transform.position));
-                    dist = Vector2.Distance(newton.PlatformI.transform.position, targetPos);
-                    if (accepted && tol > 0f)
-                        accuracy = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(dist / tol))));
-                }
-            }
-            else if (targetIndex == 3)
-            {
-                tol = newton.ToleranceKp;
-                if (newton.PlatformK != null && newton.HasK)
-                {
-                    Vector2 targetPos = accepted ? newton.PointKp : (newton.CenterO - newton.AxisU * Vector2.Distance(newton.CenterO, newton.PlatformK.transform.position));
-                    dist = Vector2.Distance(newton.PlatformK.transform.position, targetPos);
-                    if (accepted && tol > 0f)
-                        accuracy = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(dist / tol))));
-                }
-            }
+            return "L01";
         }
     }
 }

@@ -39,8 +39,8 @@ namespace TrackingLogSDK
         public string PlatformOverride = "";
         [Tooltip("Leave empty to auto-detect browser on WebGL.")]
         public string BrowserOverride = "";
-        [Tooltip("If true, user_id, user_name, game_version, build_id, platform, device_model, os_version, country are sent only once on session_track.action_name = 'start'.")]
-        public bool SendDeviceMetadataOnlyOnSessionStart = true;
+        [Tooltip("If true, device metadata is sent only once on session_track.action_name = 'start'. Set false to attach to every event.")]
+        public bool SendDeviceMetadataOnlyOnSessionStart = false;
 
         [Header("Collections & Format")]
         [Tooltip("Target collection name on backend (e.g., B1Quang). Leave empty to fall back to SessionCollection / LevelCollection.")]

@@ -181,7 +181,7 @@ namespace TrackingLogSDK
                 AttemptId = AttemptId,
                 LevelId = LevelId,
                 StartTimeMs = StartTimeMs,
-                EndTimeMs = _clock.UtcNowMs,
+                EndTimeMs = null,
                 DurationSec = ActiveDurationSec,
                 ActionName = "in_progress",
                 ActionType = null,

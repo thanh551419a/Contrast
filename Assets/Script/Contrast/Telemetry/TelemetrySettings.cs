@@ -47,8 +47,8 @@ namespace Contrast.Telemetry
 
         [Header("Payload Optimization")]
         public bool omitZeroOptionalFields = true;
-        [Tooltip("Nếu bật, metadata thiết bị & user (user_id, user_name, game_version, build_id, platform, device_model, os_version, country) chỉ gửi 1 lần ở session_track.action_name = 'start'.")]
-        public bool sendDeviceMetadataOnlyOnSessionStart = true;
+        [Tooltip("Theo sheet Log_Game Vật Lý Quang - bài 1, Mọi Event (Metadata) đính kèm vào đầu mọi event gửi lên hệ thống (mặc định = false).")]
+        public bool sendDeviceMetadataOnlyOnSessionStart = false;
         [Tooltip("Nếu tắt (mặc định theo FormLog Platformer), hệ thống gửi đầy đủ movement_track, jump_track, obstacle_track khi có sự kiện.")]
         public bool aggregateHighFrequencyTracks = false;
         [Min(0f)] public float sendDelaySeconds = 0.15f;

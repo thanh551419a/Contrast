@@ -65,7 +65,7 @@ namespace TrackingLogSDK
 
             return BuildPayload(config, metadata, timestampMs, collection, action, false, writer =>
             {
-                writer.WriteProperty("attempt_id", data.AttemptId);
+                writer.WriteProperty("attemp_id", data.AttemptId);
                 writer.WritePropertyValue("level_id", data.LevelId ?? string.Empty);
                 writer.WriteProperty("start_time", data.StartTimeMs);
                 writer.WriteProperty("end_time", data.EndTimeMs);
@@ -224,9 +224,9 @@ namespace TrackingLogSDK
             if (includeDeviceMeta)
             {
                 writer.WriteProperty("user_id", meta.UserId ?? string.Empty);
-                if (!string.IsNullOrEmpty(meta.UserName) || (config != null && config.SendDeviceMetadataOnlyOnSessionStart))
+                if (!string.IsNullOrEmpty(meta.UserName))
                 {
-                    writer.WriteProperty("user_name", meta.UserName ?? string.Empty);
+                    writer.WriteProperty("user_name", meta.UserName);
                 }
                 writer.WriteProperty("game_version", meta.GameVersion ?? string.Empty);
                 writer.WriteProperty("build_id", meta.BuildId ?? string.Empty);
@@ -234,9 +234,9 @@ namespace TrackingLogSDK
                 writer.WriteProperty("browser", meta.Browser ?? string.Empty);
                 writer.WriteProperty("device_model", meta.DeviceModel ?? string.Empty);
                 writer.WriteProperty("os_version", meta.OsVersion ?? string.Empty);
-                if (!string.IsNullOrEmpty(meta.Country) && !meta.CustomMetadata.ContainsKey("country"))
+                if (!string.IsNullOrEmpty(meta.Country) && meta.CustomMetadata != null && meta.CustomMetadata.ContainsKey("country"))
                 {
-                    writer.WriteProperty("country", meta.Country);
+                    // Handled via CustomMetadata below if explicitly added
                 }
 
                 if (meta.CustomMetadata != null)
