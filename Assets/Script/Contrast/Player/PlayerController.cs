@@ -87,6 +87,8 @@ namespace Contrast.Player
         public bool IsJumping => jumpMotion != null && jumpMotion.IsJumping;
         public float CurrentVerticalVelocity => jumpMotion != null ? jumpMotion.CurrentVerticalVelocity : 0f;
         public float LastMoveInputX { get; private set; }
+        public bool BlockedXThisFrame { get; private set; }
+        public bool CeilingBlockedThisFrame { get; private set; }
 
         public const float HtmlJumpBufferDuration = 0.12f;
         public const float HtmlCoyoteTimeDuration = 0.10f;
@@ -231,6 +233,9 @@ namespace Contrast.Player
         {
             if (State == PlayerState.Dead)
                 return;
+
+            BlockedXThisFrame = false;
+            CeilingBlockedThisFrame = false;
 
             deltaTime = Mathf.Max(0f, deltaTime);
 
@@ -458,6 +463,9 @@ namespace Contrast.Player
             }
 
             ApplyMove(result.FinalMove);
+
+            BlockedXThisFrame = result.BlockedX && Mathf.Abs(input.Move.x) > 0.0001f;
+            CeilingBlockedThisFrame = result.BlockedY && jumpIntent.y > 0f && !result.IsGrounded;
 
             if (result.BlockedY && jumpIntent.y > 0f && !result.IsGrounded)
             {

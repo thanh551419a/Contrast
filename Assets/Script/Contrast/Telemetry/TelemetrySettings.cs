@@ -168,21 +168,39 @@ namespace Contrast.Telemetry
             {
                 case "session_track": return trackSession;
                 case "level_track": return trackLevel;
-                case "checkpoint_track": return trackCheckpoint;
+                case "checkpoint_track":
+                case "checkpoint_reached":
+                    return trackCheckpoint;
                 case "movement_track": return !aggregateHighFrequencyTracks && trackMovement;
-                case "jump_track": return !aggregateHighFrequencyTracks && trackJump;
+                case "jump_track":
+                case "jump_land":
+                case "jump_fail":
+                    return trackJump;
                 case "obstacle_track": return !aggregateHighFrequencyTracks && trackObstacle;
-                case "challenge_track": return trackChallenge;
+                case "challenge_track":
+                case "phase_tune":
+                case "phase_switch":
+                case "phase_pass":
+                case "phase_blocked":
+                    return trackChallenge;
                 case "player_death": return trackPlayerDeath;
-                case "respawn_track": return trackRespawn;
+                case "respawn_track":
+                case "respawn":
+                    return trackRespawn;
                 case "level_finish": return trackLevelFinish;
-                case "pause_track": return trackPause;
+                case "pause_track":
+                case "pause":
+                case "resume":
+                    return trackPause;
                 case "collectible_seen":
                 case "route_enter":
                 case "collectible_pickup":
                     return trackCollectible;
+                case "newton_enter":
+                case "newton_rail_enter":
                 case "newton_shot":
                 case "newton_lock":
+                case "newton_complete":
                 case "newton_quiz_show":
                 case "newton_quiz_answer":
                     return trackNewton;

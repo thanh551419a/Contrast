@@ -1709,23 +1709,23 @@ namespace Contrast.Level
 
         public void AttemptCapture()
         {
-            markEventSequence++;
-            string eventId = $"X_{markEventSequence:D4}";
-            int frame = Time.frameCount;
-
             if (CurrentStep >= NewtonFinaleStep.Reveal)
             {
                 LastMarkRejectionReason = "ALREADY_COMPLETED";
-                Debug.Log($"[NEWTON_MARKING] frame={frame} eventId={eventId} target=NONE accepted=False reason=ALREADY_COMPLETED nextTarget=COMPLETE");
+                Debug.Log($"[NEWTON_MARKING] frame={Time.frameCount} eventId=IGNORED target=NONE accepted=False reason=ALREADY_COMPLETED nextTarget=COMPLETE");
                 return;
             }
 
             if (player == null || player.State == PlayerState.Dead)
             {
                 LastMarkRejectionReason = "PLAYER_DEAD_OR_NULL";
-                Debug.Log($"[NEWTON_MARKING] frame={frame} eventId={eventId} target={CurrentTargetIndex + 1} accepted=False reason=PLAYER_DEAD_OR_NULL nextTarget=UNCHANGED");
+                Debug.Log($"[NEWTON_MARKING] frame={Time.frameCount} eventId=IGNORED target={CurrentTargetIndex + 1} accepted=False reason=PLAYER_DEAD_OR_NULL nextTarget=UNCHANGED");
                 return;
             }
+
+            markEventSequence++;
+            string eventId = $"X_{markEventSequence:D4}";
+            int frame = Time.frameCount;
 
             SyncTargetStatesAndColliders();
             int activeTargetIdx = CurrentTargetIndex;

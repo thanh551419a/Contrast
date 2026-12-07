@@ -33,6 +33,8 @@ namespace Contrast.Level
         public Vector2 CurrentSpawnPosition { get; private set; }
         public LogicalColor CurrentSpawnColor { get; private set; } = LogicalColor.Black;
 
+        public static event Action<Vector2> OnCheckpointReached;
+
         public Transform PlatformsRoot
         {
             get
@@ -501,6 +503,8 @@ namespace Contrast.Level
                         $"[CHECKPOINT] reached position={CurrentSpawnPosition} " +
                         $"color={CurrentSpawnColor} " +
                         $"rawColor={marker.RawColor:F2}");
+
+                    OnCheckpointReached?.Invoke(CurrentSpawnPosition);
 
                     Contrast.Presentation.VisualPresentationManager.Instance?.NotifyCheckpointReached();
                     Contrast.Audio.ContrastAudioManager.Instance?.PlayCheckpoint();

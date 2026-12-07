@@ -22,6 +22,9 @@ namespace Contrast.Core
     {
         public static GameManager Instance { get; private set; }
 
+        public static event System.Action OnPlayerAutoRespawned;
+        public static event System.Action OnLevelRestartRequested;
+
         public const string MainMenuSceneName = "MainMenuScene";
         public const string GameplaySceneName = "GameplayScene";
         public const string LegacySampleSceneName = "SampleScene";
@@ -741,6 +744,7 @@ namespace Contrast.Core
             try
             {
                 Debug.Log("[FLOW][AUTO_RESPAWN] Player died -> automatically respawning at latest checkpoint");
+                OnPlayerAutoRespawned?.Invoke();
                 Retry();
             }
             finally
@@ -813,6 +817,8 @@ namespace Contrast.Core
             Debug.Log($"[FLOW][RESTART] reload full level from tracked source (context={CurrentEntryContext})");
             if (State == GameState.Editing || State == GameState.LevelSelect || State == GameState.Loading)
                 return;
+
+            OnLevelRestartRequested?.Invoke();
 
             inGameMenuUI?.Show(false);
 

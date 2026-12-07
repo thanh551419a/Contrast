@@ -132,9 +132,6 @@ namespace Contrast.Telemetry
                 : "Contrast_Telemetry_UserName";
             PlayerPrefs.SetString(prefKey, userName);
             PlayerPrefs.Save();
-
-            if (TrackingLog.IsInitialized)
-                TrackingLog.SetUserName(userName);
         }
 
         private void Awake()
@@ -153,7 +150,9 @@ namespace Contrast.Telemetry
             TelemetryConfig.ApplySettings(settings);
 
             InitializeIdentityAndSdk();
-            Application.logMessageReceived += ObserveRuntimeLog;
+            GameManager.OnPlayerAutoRespawned += HandlePlayerAutoRespawned;
+            GameManager.OnLevelRestartRequested += HandleLevelRestartRequested;
+            LevelLoader.OnCheckpointReached += HandleCheckpointReached;
             QuangDiemItem.OnCollected += HandleCollectibleCollected;
             EasyNewtonFinaleController.OnQuizShown += HandleNewtonQuizShown;
             EasyNewtonFinaleController.OnQuizAnswered += HandleNewtonQuizAnswered;
@@ -161,7 +160,9 @@ namespace Contrast.Telemetry
 
         private void OnDestroy()
         {
-            Application.logMessageReceived -= ObserveRuntimeLog;
+            GameManager.OnPlayerAutoRespawned -= HandlePlayerAutoRespawned;
+            GameManager.OnLevelRestartRequested -= HandleLevelRestartRequested;
+            LevelLoader.OnCheckpointReached -= HandleCheckpointReached;
             QuangDiemItem.OnCollected -= HandleCollectibleCollected;
             EasyNewtonFinaleController.OnQuizShown -= HandleNewtonQuizShown;
             EasyNewtonFinaleController.OnQuizAnswered -= HandleNewtonQuizAnswered;
@@ -222,16 +223,16 @@ namespace Contrast.Telemetry
 
             LevelLoader loader = gm.LevelLoader;
             LevelData currentData = loader != null ? loader.CurrentLevelData : null;
+            GameState curState = gm.State;
 
-            // 1. Detect level load / fresh attempt (start or retry)
-            if (currentData != null && !ReferenceEquals(currentData, observedLevelData))
+            // 1. Detect level load / fresh attempt (start or retry), excluding stale pre-rebuild data during GameState.Loading
+            if (curState != GameState.Loading && currentData != null && !ReferenceEquals(currentData, observedLevelData))
             {
                 observedLevelData = currentData;
                 OnNewLevelObserved(gm, pc, currentData);
             }
 
             // 2. Detect GameState transitions (Pause, Resume, Win, Exit)
-            GameState curState = gm.State;
             if (curState != prevGameState)
             {
                 OnGameStateChanged(prevGameState, curState);
@@ -284,7 +285,7 @@ namespace Contrast.Telemetry
             }
 
             // 5. Observe Newton Finale progression (including reveal -> complete)
-            if (hasActiveLevel && !levelClosed && !curTestMode)
+            if (hasActiveLevel && !levelClosed && curState == GameState.Playing && !curTestMode)
             {
                 ObserveNewtonFinale(pc);
             }
@@ -352,12 +353,10 @@ namespace Contrast.Telemetry
 
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
             {
-                ConfigureDefaultIsGameField();
-
                 if (isRetry)
-                    TrackingLog.RetryLevel(activeLevelId, "normal");
+                    TrackingLog.RetryLevel(activeLevelId, "normal", false);
                 else
-                    TrackingLog.StartLevel(activeLevelId, "normal");
+                    TrackingLog.StartLevel(activeLevelId, "normal", false);
 
                 TrackingLog.SetLevelResultProvider(() => metrics.BuildResultDictionary());
             }
@@ -394,36 +393,32 @@ namespace Contrast.Telemetry
             }
         }
 
-        private void ObserveRuntimeLog(string message, string stackTrace, LogType type)
+        private void HandlePlayerAutoRespawned()
         {
-            if (string.IsNullOrEmpty(message))
+            if (lastDeathFrame == Time.frameCount)
                 return;
 
-            if (message.StartsWith("[FLOW][AUTO_RESPAWN]", StringComparison.Ordinal))
+            lastDeathFrame = Time.frameCount;
+            PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
+            if (pc == null || !pc.IsTestModeActive)
+                OnPlayerDiedObserved(pc);
+        }
+
+        private void HandleLevelRestartRequested()
+        {
+            if (hasActiveLevel && !levelClosed)
             {
-                if (lastDeathFrame != Time.frameCount)
-                {
-                    lastDeathFrame = Time.frameCount;
-                    PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
-                    if (pc == null || !pc.IsTestModeActive)
-                        OnPlayerDiedObserved(pc);
-                }
+                FlushOpenPhaseTune();
+                CloseActiveLevelAttempt("quit_level");
             }
-            else if (message.StartsWith("[FLOW][RESTART]", StringComparison.Ordinal))
-            {
-                if (hasActiveLevel && !levelClosed)
-                {
-                    FlushOpenPhaseTune();
-                    CloseActiveLevelAttempt("quit_level");
-                }
-                observedLevelData = null; // Force fresh attempt_id++ & level_track retry on reload
-            }
-            else if (message.StartsWith("[CHECKPOINT] reached", StringComparison.Ordinal))
-            {
-                PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
-                if (pc == null || !pc.IsTestModeActive)
-                    OnCheckpointReachedObserved();
-            }
+            observedLevelData = null; // Force fresh attempt_id++ & level_track retry on reload
+        }
+
+        private void HandleCheckpointReached(Vector2 cpPos)
+        {
+            PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
+            if (pc == null || !pc.IsTestModeActive)
+                OnCheckpointReachedObserved(cpPos);
         }
 
         private void CloseActiveLevelAttempt(string actionType, string loseReason = null)
@@ -431,25 +426,22 @@ namespace Contrast.Telemetry
             if (!hasActiveLevel || levelClosed)
                 return;
 
-            if (isMenuPaused && TrackingLog.IsInitialized)
-            {
-                isMenuPaused = false;
-                TrackingLog.ResumeLevel();
-            }
+            // LevelTracker.End resets IsPaused cleanly without emitting a spurious resume sub-event on quit
+            isMenuPaused = false;
 
             if (string.Equals(actionType, "win", StringComparison.Ordinal) && !metrics.IsGame.HasValue)
             {
                 metrics.IsGame = false;
             }
 
-            levelClosed = true;
-            hasActiveLevel = false;
-
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
             {
                 SyncIsGameFieldToSdk();
                 TrackingLog.EndLevel(actionType, loseReason, metrics.BuildResultDictionary());
             }
+
+            levelClosed = true;
+            hasActiveLevel = false;
         }
 
         private void OnLevelWonObserved()
@@ -551,7 +543,8 @@ namespace Contrast.Telemetry
                 metrics.LastGroundedObjectId = groundedId;
 
                 EasyNewtonFinaleController newton = EasyNewtonFinaleController.Instance;
-                if (newton != null && (pc.GroundedPlatform == newton.PlatformK || pc.GroundedPlatform == newton.PlatformI))
+                if (newton != null && newton.CurrentStep < NewtonFinaleStep.Reveal &&
+                    (pc.GroundedPlatform == newton.PlatformK || pc.GroundedPlatform == newton.PlatformI))
                 {
                     string railRole = pc.GroundedPlatform == newton.PlatformK ? "K" : "I";
                     if (!string.Equals(metrics.LastGroundedNewtonRailRole, railRole, StringComparison.Ordinal))
@@ -587,6 +580,18 @@ namespace Contrast.Telemetry
 
             if (newJumps > 0)
             {
+                // Flush prior jump_land if player executed a buffered consecutive jump on the exact landing tick
+                if (metrics.HasActiveJump && metrics.JumpAirTimeSec > 0.01f)
+                {
+                    string prevLandingId = pc.GroundedPlatform != null
+                        ? ContrastSpecMapping.ResolveHtmlObjectId(activeLevelId, pc.GroundedPlatform)
+                        : (metrics.LastGroundedObjectId ?? "null");
+                    RecordSubEvent(
+                        "jump_land",
+                        $"{metrics.ActiveJumpId}|{metrics.JumpTakeoffObjectId ?? "null"}|{prevLandingId}|{ContrastSpecMapping.FormatFloat(metrics.JumpAirTimeSec, 2)}|{metrics.JumpTakeoffState}|{curState}");
+                    metrics.HasActiveJump = false;
+                }
+
                 metrics.TotalJumps += newJumps;
                 metrics.HasActiveJump = true;
                 metrics.ActiveJumpNumber = metrics.TotalJumps;
@@ -651,8 +656,8 @@ namespace Contrast.Telemetry
             Rect playerRect = new Rect(pCenter.x - pSize.x * 0.5f, pCenter.y - pSize.y * 0.5f, pSize.x, pSize.y);
 
             float moveInputX = pc.LastMoveInputX;
-            bool tryingMoveX = Mathf.Abs(moveInputX) > 0.1f && Mathf.Abs(moveDelta.x) < 0.002f;
-            bool tryingMoveUp = pc.IsJumping && pc.CurrentVerticalVelocity > 0.05f && moveDelta.y <= 0.001f;
+            bool tryingMoveX = pc.BlockedXThisFrame || (Mathf.Abs(moveInputX) > 0.1f && Mathf.Abs(moveDelta.x) < 0.002f);
+            bool tryingMoveUp = pc.CeilingBlockedThisFrame || (pc.IsJumping && pc.CurrentVerticalVelocity > 0.05f && moveDelta.y <= 0.001f);
 
             string blockedXNow = null;
             string blockedYNow = null;
@@ -753,14 +758,14 @@ namespace Contrast.Telemetry
             return "unknown";
         }
 
-        private void OnCheckpointReachedObserved()
+        private void OnCheckpointReachedObserved(Vector2? explicitCpPos = null)
         {
             if (!hasActiveLevel || levelClosed)
                 return;
 
             GameManager gm = GameManager.Instance;
             LevelLoader loader = gm != null ? gm.LevelLoader : null;
-            Vector2 cpPos = loader != null ? loader.CurrentSpawnPosition : metrics.LastUnityPos;
+            Vector2 cpPos = explicitCpPos ?? (loader != null ? loader.CurrentSpawnPosition : metrics.LastUnityPos);
 
             int cpIndex = ResolveCheckpointIndex(cpPos);
             // In L02, checkPoint[4] is an auxiliary pre-Newton spawn; design checkpoint_total for L02 is 4 (CP1..CP4)
@@ -798,9 +803,8 @@ namespace Contrast.Telemetry
                 metrics.PhaseState = ContrastSpecMapping.FormatPhaseState(metrics.Intensity);
             }
 
-            string cause = (pc != null && pc.State == PlayerState.Stuck && pos.y > activeKillY + 0.5f)
-                ? "crush"
-                : "void";
+            // PlayerState.Stuck is distinct from Dead; Unity Contrast only triggers Die() on void kill-Y
+            string cause = "void";
 
             if (metrics.HasActiveJump)
             {
@@ -944,6 +948,8 @@ namespace Contrast.Telemetry
             }
 
             metrics.NewtonDockActive = newton.DockActive;
+            metrics.NewtonI = newton.FringeOrderI;
+            metrics.NewtonK = newton.FringeOrderK;
             metrics.NewtonStep = ContrastSpecMapping.FormatNewtonStep(newton.CurrentStep);
 
             // 1. newton_enter
@@ -960,102 +966,105 @@ namespace Contrast.Telemetry
             // 2. newton_shot & newton_lock
             if (newton.MarkEventSequence != prevNewtonMarkSeq)
             {
-                MarkPlayerGameActive();
                 prevNewtonMarkSeq = newton.MarkEventSequence;
-                bool locked = newton.CurrentStep != prevNewtonStep;
-                NewtonFinaleStep attemptedStep = prevNewtonStep;
-                string stepStr = ContrastSpecMapping.FormatNewtonStep(attemptedStep) ?? "KP";
-                string expectedRail = attemptedStep == NewtonFinaleStep.CaptureI ? "I" : "K";
-
-                string currentRail = "null";
-                string railAngleStr = "null";
-                if (pc != null && pc.IsGrounded && pc.GroundedPlatform != null)
+                if (prevNewtonStep < NewtonFinaleStep.Reveal && (pc == null || pc.State != PlayerState.Dead))
                 {
-                    if (pc.GroundedPlatform == newton.PlatformK)
+                    MarkPlayerGameActive();
+                    bool locked = newton.CurrentStep != prevNewtonStep;
+                    NewtonFinaleStep attemptedStep = prevNewtonStep;
+                    string stepStr = ContrastSpecMapping.FormatNewtonStep(attemptedStep) ?? "KP";
+                    string expectedRail = attemptedStep == NewtonFinaleStep.CaptureI ? "I" : "K";
+
+                    string currentRail = "null";
+                    string railAngleStr = "null";
+                    if (pc != null && pc.IsGrounded && pc.GroundedPlatform != null)
                     {
-                        currentRail = "K";
-                        railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, newton.PlatformK), 3);
+                        if (pc.GroundedPlatform == newton.PlatformK)
+                        {
+                            currentRail = "K";
+                            railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, newton.PlatformK), 3);
+                        }
+                        else if (pc.GroundedPlatform == newton.PlatformI)
+                        {
+                            currentRail = "I";
+                            railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, newton.PlatformI), 3);
+                        }
                     }
-                    else if (pc.GroundedPlatform == newton.PlatformI)
+                    else if (locked)
                     {
-                        currentRail = "I";
-                        railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, newton.PlatformI), 3);
+                        currentRail = expectedRail;
+                        ColorPlatform railPlat = expectedRail == "K" ? newton.PlatformK : newton.PlatformI;
+                        railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, railPlat), 3);
                     }
-                }
-                else if (locked)
-                {
-                    currentRail = expectedRail;
-                    ColorPlatform railPlat = expectedRail == "K" ? newton.PlatformK : newton.PlatformI;
-                    railAngleStr = ContrastSpecMapping.FormatFloat(ComputeOrbitAngleRad(newton, railPlat), 3);
-                }
 
-                string errorPxStr = "null";
-                string tolPxStr = "null";
-                int accuracyPct = 100;
+                    string errorPxStr = "null";
+                    string tolPxStr = "null";
+                    int accuracyPct = 100;
 
-                if (attemptedStep == NewtonFinaleStep.CaptureI && currentRail == "I" && newton.PlatformI != null)
-                {
-                    float rI = newton.GetRadiusForOrder(newton.FringeOrderI);
-                    Vector2 targetI = newton.CenterO - newton.AxisU * rI;
-                    float distUnits = Vector2.Distance(newton.PlatformI.transform.position, targetI);
-                    float errPx = distUnits * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
-                    float tolPx = newton.ToleranceI * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
-                    errorPxStr = ContrastSpecMapping.FormatFloat(errPx, 1);
-                    tolPxStr = ContrastSpecMapping.FormatFloat(tolPx, 0);
-                    if (newton.ToleranceI > 0f)
-                        accuracyPct = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(distUnits / newton.ToleranceI))));
-                }
-                else if (attemptedStep == NewtonFinaleStep.CaptureKp && currentRail == "K" && newton.PlatformK != null)
-                {
-                    float rK = newton.GetRadiusForOrder(newton.FringeOrderK);
-                    Vector2 targetKp = newton.CenterO - newton.AxisU * rK;
-                    float distUnits = Vector2.Distance(newton.PlatformK.transform.position, targetKp);
-                    float errPx = distUnits * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
-                    float tolPx = newton.ToleranceKp * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
-                    errorPxStr = ContrastSpecMapping.FormatFloat(errPx, 1);
-                    tolPxStr = ContrastSpecMapping.FormatFloat(tolPx, 0);
-                    if (newton.ToleranceKp > 0f)
-                        accuracyPct = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(distUnits / newton.ToleranceKp))));
-                }
+                    if (attemptedStep == NewtonFinaleStep.CaptureI && currentRail == "I" && newton.PlatformI != null)
+                    {
+                        float rI = newton.GetRadiusForOrder(newton.FringeOrderI);
+                        Vector2 targetI = newton.CenterO - newton.AxisU * rI;
+                        float distUnits = Vector2.Distance(newton.PlatformI.transform.position, targetI);
+                        float errPx = distUnits * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                        float tolPx = newton.ToleranceI * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                        errorPxStr = ContrastSpecMapping.FormatFloat(errPx, 1);
+                        tolPxStr = ContrastSpecMapping.FormatFloat(tolPx, 0);
+                        if (newton.ToleranceI > 0f)
+                            accuracyPct = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(distUnits / newton.ToleranceI))));
+                    }
+                    else if (attemptedStep == NewtonFinaleStep.CaptureKp && currentRail == "K" && newton.PlatformK != null)
+                    {
+                        float rK = newton.GetRadiusForOrder(newton.FringeOrderK);
+                        Vector2 targetKp = newton.CenterO - newton.AxisU * rK;
+                        float distUnits = Vector2.Distance(newton.PlatformK.transform.position, targetKp);
+                        float errPx = distUnits * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                        float tolPx = newton.ToleranceKp * ContrastSpecMapping.HtmlPixelsPerUnityUnit;
+                        errorPxStr = ContrastSpecMapping.FormatFloat(errPx, 1);
+                        tolPxStr = ContrastSpecMapping.FormatFloat(tolPx, 0);
+                        if (newton.ToleranceKp > 0f)
+                            accuracyPct = Mathf.Max(0, Mathf.RoundToInt(100f * (1f - Mathf.Clamp01(distUnits / newton.ToleranceKp))));
+                    }
 
-                string outcome;
-                if (locked)
-                    outcome = "locked";
-                else if (currentRail == "null")
-                    outcome = "not_on_rail";
-                else if (!string.Equals(currentRail, expectedRail, StringComparison.Ordinal))
-                    outcome = "wrong_rail";
-                else
-                    outcome = "misaligned";
+                    string outcome;
+                    if (locked)
+                        outcome = "locked";
+                    else if (currentRail == "null")
+                        outcome = "not_on_rail";
+                    else if (!string.Equals(currentRail, expectedRail, StringComparison.Ordinal))
+                        outcome = "wrong_rail";
+                    else
+                        outcome = "misaligned";
 
-                metrics.NewtonShotCount++;
-                if (!locked)
-                    metrics.NewtonWrongShotCount++;
-
-                RecordSubEvent(
-                    "newton_shot",
-                    $"{stepStr}|{currentRail}|{expectedRail}|{railAngleStr}|{errorPxStr}|{tolPxStr}|{outcome}");
-
-                if (locked)
-                {
-                    if (!metrics.NewtonLockedSteps.Contains(stepStr))
-                        metrics.NewtonLockedSteps.Add(stepStr);
-
-                    float axisAngleRad = ComputeAxisAngleRad(newton.AxisU);
-                    metrics.NewtonAxisAngleRad = axisAngleRad;
-
-                    Vector2 lockedPointUnity = attemptedStep == NewtonFinaleStep.CaptureK
-                        ? newton.PointK
-                        : (attemptedStep == NewtonFinaleStep.CaptureI ? newton.PointI : newton.PointKp);
-                    float targetXHtml = ContrastSpecMapping.ToHtmlWorldX(lockedPointUnity.x);
-                    float targetYHtml = ContrastSpecMapping.ToHtmlWorldY(lockedPointUnity.y);
-
-                    string lockErrStr = attemptedStep == NewtonFinaleStep.CaptureK ? "null" : errorPxStr;
-                    string lockAccStr = attemptedStep == NewtonFinaleStep.CaptureK ? "null" : accuracyPct.ToString(CultureInfo.InvariantCulture);
+                    metrics.NewtonShotCount++;
+                    if (!locked)
+                        metrics.NewtonWrongShotCount++;
 
                     RecordSubEvent(
-                        "newton_lock",
-                        $"{stepStr}|{expectedRail}|{ContrastSpecMapping.FormatFloat(targetXHtml, 1)}|{ContrastSpecMapping.FormatFloat(targetYHtml, 1)}|{ContrastSpecMapping.FormatFloat(axisAngleRad, 3)}|{lockErrStr}|{lockAccStr}");
+                        "newton_shot",
+                        $"{stepStr}|{currentRail}|{expectedRail}|{railAngleStr}|{errorPxStr}|{tolPxStr}|{outcome}");
+
+                    if (locked)
+                    {
+                        if (!metrics.NewtonLockedSteps.Contains(stepStr))
+                            metrics.NewtonLockedSteps.Add(stepStr);
+
+                        float axisAngleRad = ComputeAxisAngleRad(newton.AxisU);
+                        metrics.NewtonAxisAngleRad = axisAngleRad;
+
+                        Vector2 lockedPointUnity = attemptedStep == NewtonFinaleStep.CaptureK
+                            ? newton.PointK
+                            : (attemptedStep == NewtonFinaleStep.CaptureI ? newton.PointI : newton.PointKp);
+                        float targetXHtml = ContrastSpecMapping.ToHtmlWorldX(lockedPointUnity.x);
+                        float targetYHtml = ContrastSpecMapping.ToHtmlWorldY(lockedPointUnity.y);
+
+                        string lockErrStr = attemptedStep == NewtonFinaleStep.CaptureK ? "null" : errorPxStr;
+                        string lockAccStr = attemptedStep == NewtonFinaleStep.CaptureK ? "null" : accuracyPct.ToString(CultureInfo.InvariantCulture);
+
+                        RecordSubEvent(
+                            "newton_lock",
+                            $"{stepStr}|{expectedRail}|{ContrastSpecMapping.FormatFloat(targetXHtml, 1)}|{ContrastSpecMapping.FormatFloat(targetYHtml, 1)}|{ContrastSpecMapping.FormatFloat(axisAngleRad, 3)}|{lockErrStr}|{lockAccStr}");
+                    }
                 }
             }
 
@@ -1226,31 +1235,15 @@ namespace Contrast.Telemetry
             SyncIsGameFieldToSdk();
         }
 
-        private void ConfigureDefaultIsGameField()
-        {
-            if (!TrackingLog.IsInitialized)
-                return;
-
-            if (TelemetryConfig.IsFieldEnabled("is_game"))
-                TrackingLog.SetDefaultLevelField("is_game", null);
-            else
-                TrackingLog.RemoveDefaultLevelField("is_game");
-        }
-
         private void SyncIsGameFieldToSdk()
         {
-            if (!TrackingLog.IsInitialized)
+            if (!TrackingLog.IsInitialized || TrackingLog.Engine == null || !TrackingLog.Engine.Level.IsActive)
                 return;
 
             if (!TelemetryConfig.IsFieldEnabled("is_game"))
-            {
-                TrackingLog.RemoveDefaultLevelField("is_game");
-                TrackingLog.RemoveLevelField("is_game");
                 return;
-            }
 
-            TrackingLog.SetDefaultLevelField("is_game", null);
-            TrackingLog.SetLevelField("is_game", metrics.IsGame.HasValue ? (object)metrics.IsGame.Value : null);
+            TrackingLog.SetIsGame(metrics.IsGame == true);
         }
 
         private void RecordSubEvent(string eventName, string value)
@@ -1341,9 +1334,9 @@ namespace Contrast.Telemetry
                 cfg.Collection = !string.IsNullOrEmpty(s.collection) ? s.collection : "B1Quang";
                 cfg.GameVersion = !string.IsNullOrEmpty(Application.version) ? Application.version : "1.0.0";
                 cfg.BuildId = !string.IsNullOrEmpty(s.buildId) ? s.buildId : "build_01";
-                cfg.SendDeviceMetadataOnlyOnSessionStart = false;
+                cfg.IsGame = false;
                 cfg.AutoStartSession = false;
-                cfg.AutoPauseOnFocusLost = true;
+                cfg.AutoPauseOnFocusLost = false;
                 cfg.AutoLogPauseEvents = true;
                 cfg.PersistAttemptCounts = false;
                 cfg.InProgressIntervalSeconds = 5f;
@@ -1360,14 +1353,19 @@ namespace Contrast.Telemetry
                     TrackingLog.Engine.OnPayloadCaptured += HandleSdkPayloadCaptured;
                 }
                 TrackingLog.SetUserId(effectiveUser);
-                ConfigureDefaultIsGameField();
                 TrackingLog.StartSession();
                 sessionId = TrackingLog.SessionId;
             }
             else if (TrackingLog.Engine != null)
             {
-                TrackingLog.SetUserId(effectiveUser);
-                ConfigureDefaultIsGameField();
+                if (string.IsNullOrEmpty(TrackingLog.Engine.Metadata.UserId))
+                {
+                    TrackingLog.SetUserId(effectiveUser);
+                }
+                else
+                {
+                    userId = TrackingLog.Engine.Metadata.UserId;
+                }
                 sessionId = TrackingLog.SessionId;
             }
         }
