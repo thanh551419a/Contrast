@@ -64,6 +64,7 @@ namespace Contrast.Telemetry
         private int lastDeathFrame = -1;
 
         // Newton observed state
+        private PlayerController subscribedPlayer;
         private EasyNewtonFinaleController observedNewton;
         private int prevNewtonMarkSeq;
         private NewtonFinaleStep prevNewtonStep = NewtonFinaleStep.CaptureK;
@@ -71,6 +72,7 @@ namespace Contrast.Telemetry
         public string UserId => userId;
         public string UserName => userName;
         public string SessionId => sessionId;
+        public bool? ActiveIsGame => metrics.IsGame;
         public IReadOnlyList<string> RecentPayloads => recentPayloads;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -153,12 +155,21 @@ namespace Contrast.Telemetry
             InitializeIdentityAndSdk();
             Application.logMessageReceived += ObserveRuntimeLog;
             QuangDiemItem.OnCollected += HandleCollectibleCollected;
+            EasyNewtonFinaleController.OnQuizShown += HandleNewtonQuizShown;
+            EasyNewtonFinaleController.OnQuizAnswered += HandleNewtonQuizAnswered;
         }
 
         private void OnDestroy()
         {
             Application.logMessageReceived -= ObserveRuntimeLog;
             QuangDiemItem.OnCollected -= HandleCollectibleCollected;
+            EasyNewtonFinaleController.OnQuizShown -= HandleNewtonQuizShown;
+            EasyNewtonFinaleController.OnQuizAnswered -= HandleNewtonQuizAnswered;
+            if (subscribedPlayer != null)
+            {
+                subscribedPlayer.OnNewtonMarkRequested -= HandlePlayerNewtonMarkRequested;
+                subscribedPlayer = null;
+            }
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
             {
                 TrackingLog.Engine.OnPayloadCaptured -= HandleSdkPayloadCaptured;
@@ -172,6 +183,7 @@ namespace Contrast.Telemetry
                 FlushOpenPhaseTune();
                 if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
                 {
+                    SyncIsGameFieldToSdk();
                     TrackingLog.EndLevel("quit_app", null, metrics.BuildResultDictionary());
                 }
                 levelClosed = true;
@@ -199,6 +211,15 @@ namespace Contrast.Telemetry
             }
 
             PlayerController pc = gm.Player;
+            if (!ReferenceEquals(pc, subscribedPlayer))
+            {
+                if (subscribedPlayer != null)
+                    subscribedPlayer.OnNewtonMarkRequested -= HandlePlayerNewtonMarkRequested;
+                subscribedPlayer = pc;
+                if (subscribedPlayer != null)
+                    subscribedPlayer.OnNewtonMarkRequested += HandlePlayerNewtonMarkRequested;
+            }
+
             LevelLoader loader = gm.LevelLoader;
             LevelData currentData = loader != null ? loader.CurrentLevelData : null;
 
@@ -222,7 +243,18 @@ namespace Contrast.Telemetry
             if (curTestMode != prevTestMode)
             {
                 if (curTestMode)
+                {
                     FlushOpenPhaseTune();
+                }
+                else
+                {
+                    metrics.SyncAfterTestModeExit(pc);
+                    if (observedNewton != null)
+                    {
+                        prevNewtonMarkSeq = observedNewton.MarkEventSequence;
+                        prevNewtonStep = observedNewton.CurrentStep;
+                    }
+                }
                 prevTestMode = curTestMode;
             }
 
@@ -320,6 +352,8 @@ namespace Contrast.Telemetry
 
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
             {
+                ConfigureDefaultIsGameField();
+
                 if (isRetry)
                     TrackingLog.RetryLevel(activeLevelId, "normal");
                 else
@@ -392,7 +426,7 @@ namespace Contrast.Telemetry
             }
         }
 
-        private void CloseActiveLevelAttempt(string actionType)
+        private void CloseActiveLevelAttempt(string actionType, string loseReason = null)
         {
             if (!hasActiveLevel || levelClosed)
                 return;
@@ -403,12 +437,18 @@ namespace Contrast.Telemetry
                 TrackingLog.ResumeLevel();
             }
 
+            if (string.Equals(actionType, "win", StringComparison.Ordinal) && !metrics.IsGame.HasValue)
+            {
+                metrics.IsGame = false;
+            }
+
             levelClosed = true;
             hasActiveLevel = false;
 
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
             {
-                TrackingLog.EndLevel(actionType, null, metrics.BuildResultDictionary());
+                SyncIsGameFieldToSdk();
+                TrackingLog.EndLevel(actionType, loseReason, metrics.BuildResultDictionary());
             }
         }
 
@@ -422,6 +462,13 @@ namespace Contrast.Telemetry
             {
                 metrics.NewtonState = "completed";
                 metrics.NewtonStep = null;
+            }
+
+            if (string.Equals(metrics.NewtonQuizState, "not_reached", StringComparison.Ordinal) &&
+                EasyNewtonFinaleController.Instance != null &&
+                EasyNewtonFinaleController.Instance.WasLevelAlreadyCompletedOnStart)
+            {
+                metrics.NewtonQuizState = "skipped";
             }
 
             CloseActiveLevelAttempt("win");
@@ -531,6 +578,13 @@ namespace Contrast.Telemetry
 
             // 3. Jump start & jump_land
             int newJumps = metrics.ConsumeNewJumps(pc);
+            int newJumpRequests = metrics.ConsumeNewJumpRequests(pc);
+            if (metrics.IsGame != true &&
+                (Mathf.Abs(pc.LastMoveInputX) > 0.01f || newJumps > 0 || newJumpRequests > 0 || tuneDir != 0))
+            {
+                MarkPlayerGameActive();
+            }
+
             if (newJumps > 0)
             {
                 metrics.TotalJumps += newJumps;
@@ -906,6 +960,7 @@ namespace Contrast.Telemetry
             // 2. newton_shot & newton_lock
             if (newton.MarkEventSequence != prevNewtonMarkSeq)
             {
+                MarkPlayerGameActive();
                 prevNewtonMarkSeq = newton.MarkEventSequence;
                 bool locked = newton.CurrentStep != prevNewtonStep;
                 NewtonFinaleStep attemptedStep = prevNewtonStep;
@@ -1014,6 +1069,12 @@ namespace Contrast.Telemetry
                 metrics.NewtonbMm = newton.Measuredb_mm;
                 metrics.NewtonLambdaNm = newton.CalculatedLambda_nm;
 
+                if (newton.WasLevelAlreadyCompletedOnStart &&
+                    string.Equals(metrics.NewtonQuizState, "not_reached", StringComparison.Ordinal))
+                {
+                    metrics.NewtonQuizState = "skipped";
+                }
+
                 float newtonDurationS = Mathf.Max(0.01f, metrics.LevelElapsedSec - metrics.NewtonEnterTimeSec);
                 RecordSubEvent(
                     "newton_complete",
@@ -1056,12 +1117,145 @@ namespace Contrast.Telemetry
         }
 
         // ──────────────────────────────────────────────────────────────
+        // Newton Wavelength Quiz (newton_quiz_show, newton_quiz_answer, lose: quiz_failed)
+        // ──────────────────────────────────────────────────────────────
+
+        private void HandleNewtonQuizShown(EasyNewtonFinaleController newton)
+        {
+            if (newton == null || !hasActiveLevel || levelClosed)
+                return;
+
+            PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
+            if (pc != null && pc.IsTestModeActive)
+                return;
+
+            metrics.NewtonQuizState = "shown";
+            metrics.QuizLastPromptTimeSec = metrics.LevelElapsedSec;
+
+            string expectedCode = OpticalColorCatalog.FromWavelengthNm(newton.CalculatedLambda_nm).Code;
+            string lambdaStr = ContrastSpecMapping.FormatFloat(newton.CalculatedLambda_nm, 1);
+            string optionsCsv = newton.CurrentQuizOptionCodes != null
+                ? string.Join(",", newton.CurrentQuizOptionCodes)
+                : string.Empty;
+
+            RecordSubEvent("newton_quiz_show", $"{expectedCode}|{lambdaStr}|{optionsCsv}");
+        }
+
+        private void HandleNewtonQuizAnswered(
+            EasyNewtonFinaleController newton,
+            int attemptNo,
+            string chosenCode,
+            string expectedCode,
+            bool isCorrect)
+        {
+            if (newton == null || !hasActiveLevel || levelClosed)
+                return;
+
+            PlayerController pc = GameManager.Instance != null ? GameManager.Instance.Player : null;
+            if (pc != null && pc.IsTestModeActive)
+                return;
+
+            MarkPlayerGameActive();
+
+            float thinkTimeSec = Mathf.Max(0.01f, metrics.LevelElapsedSec - metrics.QuizLastPromptTimeSec);
+            metrics.QuizLastPromptTimeSec = metrics.LevelElapsedSec;
+
+            metrics.NewtonQuizAttempts = attemptNo;
+            metrics.NewtonQuizLastChoice = chosenCode;
+
+            string outcome;
+            if (isCorrect)
+            {
+                metrics.NewtonQuizState = "passed";
+                outcome = "bingo";
+            }
+            else
+            {
+                metrics.NewtonQuizWrongCount = newton.WrongQuizAttemptsCount;
+                if (newton.WrongQuizAttemptsCount >= 2)
+                {
+                    metrics.NewtonQuizState = "failed";
+                    outcome = "failed_reset";
+                }
+                else
+                {
+                    metrics.NewtonQuizState = "shown";
+                    outcome = "retry_allowed";
+                }
+            }
+
+            string lambdaStr = ContrastSpecMapping.FormatFloat(newton.CalculatedLambda_nm, 1);
+            string thinkStr = ContrastSpecMapping.FormatFloat(thinkTimeSec, 2);
+            RecordSubEvent(
+                "newton_quiz_answer",
+                $"{attemptNo}|{chosenCode ?? "null"}|{expectedCode ?? "null"}|{lambdaStr}|{(isCorrect ? 1 : 0)}|{thinkStr}|{outcome}");
+
+            if (!isCorrect && newton.WrongQuizAttemptsCount >= 2)
+            {
+                FlushOpenPhaseTune();
+                CloseActiveLevelAttempt("lose", "quiz_failed");
+            }
+        }
+
+        // ──────────────────────────────────────────────────────────────
         // TrackingLog SDK Wiring & Helpers
         // ──────────────────────────────────────────────────────────────
 
+        private void HandlePlayerNewtonMarkRequested()
+        {
+            if (!hasActiveLevel || levelClosed)
+                return;
+
+            GameManager gm = GameManager.Instance;
+            if (gm == null || gm.State != GameState.Playing)
+                return;
+
+            PlayerController pc = gm.Player;
+            if (pc != null && pc.IsTestModeActive)
+                return;
+
+            MarkPlayerGameActive();
+        }
+
+        private void MarkPlayerGameActive()
+        {
+            if (metrics.IsGame == true)
+                return;
+
+            metrics.IsGame = true;
+            SyncIsGameFieldToSdk();
+        }
+
+        private void ConfigureDefaultIsGameField()
+        {
+            if (!TrackingLog.IsInitialized)
+                return;
+
+            if (TelemetryConfig.IsFieldEnabled("is_game"))
+                TrackingLog.SetDefaultLevelField("is_game", null);
+            else
+                TrackingLog.RemoveDefaultLevelField("is_game");
+        }
+
+        private void SyncIsGameFieldToSdk()
+        {
+            if (!TrackingLog.IsInitialized)
+                return;
+
+            if (!TelemetryConfig.IsFieldEnabled("is_game"))
+            {
+                TrackingLog.RemoveDefaultLevelField("is_game");
+                TrackingLog.RemoveLevelField("is_game");
+                return;
+            }
+
+            TrackingLog.SetDefaultLevelField("is_game", null);
+            TrackingLog.SetLevelField("is_game", metrics.IsGame.HasValue ? (object)metrics.IsGame.Value : null);
+        }
+
         private void RecordSubEvent(string eventName, string value)
         {
-            if (string.IsNullOrEmpty(eventName))
+            if (string.IsNullOrEmpty(eventName) || !TelemetryConfig.IsActionEnabled(eventName))
                 return;
 
             EnsureTrackingSdkInitialized();
@@ -1166,12 +1360,14 @@ namespace Contrast.Telemetry
                     TrackingLog.Engine.OnPayloadCaptured += HandleSdkPayloadCaptured;
                 }
                 TrackingLog.SetUserId(effectiveUser);
+                ConfigureDefaultIsGameField();
                 TrackingLog.StartSession();
                 sessionId = TrackingLog.SessionId;
             }
             else if (TrackingLog.Engine != null)
             {
                 TrackingLog.SetUserId(effectiveUser);
+                ConfigureDefaultIsGameField();
                 sessionId = TrackingLog.SessionId;
             }
         }

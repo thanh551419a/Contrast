@@ -107,12 +107,12 @@ namespace Contrast.Presentation
 
         public static string GetWavelengthColorNameVi(float wavelengthNm)
         {
-            if (wavelengthNm < 435f) return "Tím";
-            if (wavelengthNm < 495f) return "Xanh dương";
-            if (wavelengthNm < 570f) return "Lục";
-            if (wavelengthNm < 590f) return "Vàng";
-            if (wavelengthNm < 620f) return "Cam";
-            return "Đỏ";
+            return Contrast.Color.OpticalColorCatalog.FromWavelengthNm(wavelengthNm).LabelVi;
+        }
+
+        public static string GetWavelengthColorCode(float wavelengthNm)
+        {
+            return Contrast.Color.OpticalColorCatalog.FromWavelengthNm(wavelengthNm).Code;
         }
 
         private void Awake()

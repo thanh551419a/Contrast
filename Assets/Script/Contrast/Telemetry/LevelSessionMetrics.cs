@@ -330,7 +330,18 @@ namespace Contrast.Telemetry
         public bool NewtonCompleteLogged { get; set; }
         public string LastGroundedNewtonRailRole { get; set; }
 
+        // Newton wavelength quiz state (not_reached | skipped | shown | passed | failed) & counters
+        public string NewtonQuizState { get; set; } = "not_reached";
+        public int NewtonQuizAttempts { get; set; }
+        public int NewtonQuizWrongCount { get; set; }
+        public string NewtonQuizLastChoice { get; set; }
+        public float QuizLastPromptTimeSec { get; set; }
+
+        // Top-level level_track engagement flag: null by default, true on real play input, false if completed while still null
+        public bool? IsGame { get; set; }
+
         private int prevJumpsExecuted;
+        private int prevJumpRequests;
 
         public void ResetAttempt(
             string levelId,
@@ -382,6 +393,8 @@ namespace Contrast.Telemetry
             JumpTakeoffState = PhaseState;
             JumpAirTimeSec = 0f;
             prevJumpsExecuted = pc != null ? pc.TotalJumpsExecuted : 0;
+            prevJumpRequests = pc != null ? pc.TotalJumpRequests : 0;
+            IsGame = null;
 
             WaitingForRespawn = false;
             PendingDeathId = null;
@@ -432,12 +445,46 @@ namespace Contrast.Telemetry
             NewtonEnterLogged = false;
             NewtonCompleteLogged = false;
             LastGroundedNewtonRailRole = null;
+
+            NewtonQuizState = "not_reached";
+            NewtonQuizAttempts = 0;
+            NewtonQuizWrongCount = 0;
+            NewtonQuizLastChoice = null;
+            QuizLastPromptTimeSec = 0f;
         }
 
         public void SyncJumpsCounterAfterRespawn(PlayerController pc)
         {
             if (pc != null)
+            {
                 prevJumpsExecuted = pc.TotalJumpsExecuted;
+                prevJumpRequests = pc.TotalJumpRequests;
+            }
+            HasActiveJump = false;
+            ActivePassOverlaps.Clear();
+            LastBlockedXObjectId = null;
+            LastBlockedYObjectId = null;
+            LastGroundedNewtonRailRole = null;
+        }
+
+        public void SyncAfterTestModeExit(PlayerController pc)
+        {
+            if (pc != null)
+            {
+                Vector2 pos = pc.transform.position;
+                LastUnityPos = pos;
+                WorldXHtml = ContrastSpecMapping.ToHtmlWorldX(pos.x);
+                WorldYHtml = ContrastSpecMapping.ToHtmlWorldY(pos.y);
+                PhaseRad = PlayerController.WrapPhase(pc.CurrentPhase);
+                Intensity = pc.CurrentIntensity;
+                PhaseState = ContrastSpecMapping.FormatPhaseState(Intensity);
+                prevJumpsExecuted = pc.TotalJumpsExecuted;
+                prevJumpRequests = pc.TotalJumpRequests;
+            }
+
+            IsTuningPhase = false;
+            CurrentTuneDir = 0;
+            TuneDurationSec = 0f;
             HasActiveJump = false;
             ActivePassOverlaps.Clear();
             LastBlockedXObjectId = null;
@@ -454,6 +501,15 @@ namespace Contrast.Telemetry
             return delta;
         }
 
+        public int ConsumeNewJumpRequests(PlayerController pc)
+        {
+            if (pc == null)
+                return 0;
+            int delta = Mathf.Max(0, pc.TotalJumpRequests - prevJumpRequests);
+            prevJumpRequests = pc.TotalJumpRequests;
+            return delta;
+        }
+
         public void AdvanceTime(float dt)
         {
             if (dt <= 0f)
@@ -467,7 +523,7 @@ namespace Contrast.Telemetry
 
         public Dictionary<string, object> BuildResultDictionary()
         {
-            var dict = new Dictionary<string, object>(34, StringComparer.Ordinal)
+            var dict = new Dictionary<string, object>(38, StringComparer.Ordinal)
             {
                 { "last_checkpoint_id", LastCheckpointId ?? "CP0" },
                 { "checkpoint_index", CheckpointIndex },
@@ -501,7 +557,11 @@ namespace Contrast.Telemetry
                 { "newton_axis_angle_rad", NewtonAxisAngleRad.HasValue ? (object)(float)Math.Round(NewtonAxisAngleRad.Value, 3, MidpointRounding.AwayFromZero) : null },
                 { "newton_B_mm", NewtonBMm.HasValue ? (object)(float)Math.Round(NewtonBMm.Value, 3, MidpointRounding.AwayFromZero) : null },
                 { "newton_b_mm", NewtonbMm.HasValue ? (object)(float)Math.Round(NewtonbMm.Value, 3, MidpointRounding.AwayFromZero) : null },
-                { "newton_lambda_nm", NewtonLambdaNm.HasValue ? (object)(float)Math.Round(NewtonLambdaNm.Value, 1, MidpointRounding.AwayFromZero) : null }
+                { "newton_lambda_nm", NewtonLambdaNm.HasValue ? (object)(float)Math.Round(NewtonLambdaNm.Value, 1, MidpointRounding.AwayFromZero) : null },
+                { "newton_quiz_state", NewtonQuizState ?? "not_reached" },
+                { "newton_quiz_attempts", NewtonQuizAttempts },
+                { "newton_quiz_wrong_count", NewtonQuizWrongCount },
+                { "newton_quiz_last_choice", NewtonQuizLastChoice }
             };
             return dict;
         }

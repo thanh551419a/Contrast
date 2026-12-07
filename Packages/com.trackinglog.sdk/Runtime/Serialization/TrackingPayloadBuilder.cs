@@ -19,6 +19,7 @@ namespace TrackingLogSDK
         public string LevelType;
         public IReadOnlyList<LevelSubEvent> Events;
         public IDictionary<string, object> Result;
+        public IDictionary<string, object> CustomFields;
     }
 
     /// <summary>
@@ -115,6 +116,17 @@ namespace TrackingLogSDK
                     }
                 }
                 writer.EndObject();
+
+                if (data.CustomFields != null)
+                {
+                    foreach (KeyValuePair<string, object> kv in data.CustomFields)
+                    {
+                        if (!string.IsNullOrEmpty(kv.Key))
+                        {
+                            writer.WritePropertyValue(kv.Key, kv.Value);
+                        }
+                    }
+                }
             });
         }
 

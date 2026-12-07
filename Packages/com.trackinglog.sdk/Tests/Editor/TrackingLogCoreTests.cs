@@ -501,5 +501,81 @@ namespace TrackingLogSDK.Tests
             Assert.AreEqual(1.5f, roundTrip.InitialRetryDelaySeconds);
             Assert.AreEqual("staging", roundTrip.CustomHeaders["X-Env"]);
         }
+
+        [Test]
+        public void LevelTrack_CustomTopLevelIsGameField_SupportsNullTrueFalseAndResetsAcrossAttempts()
+        {
+            var clock = new FakeClock(3000000L);
+            var transport = new InMemoryLogTransport();
+            var engine = new TrackingEngine(CreateBaseConfig(), CreateBaseMetadata(), transport, new InMemoryAttemptStore(), clock);
+            engine.SetDefaultLevelField("is_game", null);
+
+            engine.StartSession();
+            Assert.IsFalse(transport.Sent[0].JsonBody.Contains("\"is_game\""), "session_track must not include level-only fields");
+
+            // Attempt 1: start -> null, in_progress (no play) -> null, play -> true, win -> true, retry -> resets to null
+            engine.StartLevel("L01", "normal");
+            string start1 = transport.Sent[1].JsonBody;
+            Assert.IsTrue(start1.Contains("\"result\":{},\"is_game\":null"));
+
+            clock.AdvanceSeconds(5.0);
+            engine.Tick(5.0f);
+            string inProg1 = transport.Sent[2].JsonBody;
+            Assert.IsTrue(inProg1.Contains("\"action_name\":\"in_progress\""));
+            Assert.IsTrue(inProg1.Contains("\"is_game\":null"));
+
+            engine.SetLevelField("is_game", true);
+            clock.AdvanceSeconds(5.0);
+            engine.Tick(5.0f);
+            string inProg2 = transport.Sent[3].JsonBody;
+            Assert.IsTrue(inProg2.Contains("\"is_game\":true"));
+
+            engine.EndLevelWin(new Dictionary<string, object> { { "total_jump", 4 } });
+            string endWinPlayed = transport.Sent[4].JsonBody;
+            Assert.IsTrue(endWinPlayed.Contains("\"result\":{\"total_jump\":4},\"is_game\":true"));
+
+            // Attempt 2: retry resets back to default null; quitting without playing keeps is_game = null
+            engine.RetryLevel("L01", "normal");
+            string retry2 = transport.Sent[5].JsonBody;
+            Assert.IsTrue(retry2.Contains("\"action_name\":\"retry\""));
+            Assert.IsTrue(retry2.Contains("\"is_game\":null"));
+
+            engine.QuitLevel();
+            string endQuitUnplayed = transport.Sent[6].JsonBody;
+            Assert.IsTrue(endQuitUnplayed.Contains("\"action_type\":\"quit_level\""));
+            Assert.IsTrue(endQuitUnplayed.Contains("\"is_game\":null"));
+
+            // Attempt 3: completed without playing -> caller sets is_game = false before EndLevel("win")
+            engine.RetryLevel("L01", "normal");
+            engine.SetLevelField("is_game", false);
+            engine.EndLevel("win");
+            string endWinUnplayed = transport.Sent[8].JsonBody;
+            Assert.IsTrue(endWinUnplayed.Contains("\"action_type\":\"win\""));
+            Assert.IsTrue(endWinUnplayed.Contains("\"result\":{},\"is_game\":false"));
+
+            // Attempt 4: quiz failed twice -> closes with action_type="lose", lose_reason="quiz_failed" and quiz result fields
+            engine.RetryLevel("L01", "normal");
+            engine.SetLevelField("is_game", true);
+            engine.TrackLevelEvent("newton_quiz_show", "GREEN|550|WHITE,GREEN,ULTRAVIOLET,ORANGE");
+            engine.TrackLevelEvent("newton_quiz_answer", "1|ULTRAVIOLET|GREEN|550|0|3.25|retry_allowed");
+            engine.TrackLevelEvent("newton_quiz_answer", "2|ORANGE|GREEN|550|0|2.1|failed_reset");
+            engine.EndLevel("lose", "quiz_failed", new Dictionary<string, object>
+            {
+                { "newton_quiz_state", "failed" },
+                { "newton_quiz_attempts", 2 },
+                { "newton_quiz_wrong_count", 2 },
+                { "newton_quiz_last_choice", "ORANGE" }
+            });
+            string endQuizFailed = transport.Sent[10].JsonBody;
+            Assert.IsTrue(endQuizFailed.Contains("\"action_type\":\"lose\""));
+            Assert.IsTrue(endQuizFailed.Contains("\"lose_reason\":\"quiz_failed\""));
+            Assert.IsTrue(endQuizFailed.Contains("\"event_name\":\"newton_quiz_show\""));
+            Assert.IsTrue(endQuizFailed.Contains("\"event_name\":\"newton_quiz_answer\""));
+            Assert.IsTrue(endQuizFailed.Contains("\"newton_quiz_state\":\"failed\""));
+            Assert.IsTrue(endQuizFailed.Contains("\"newton_quiz_attempts\":2"));
+            Assert.IsTrue(endQuizFailed.Contains("\"newton_quiz_wrong_count\":2"));
+            Assert.IsTrue(endQuizFailed.Contains("\"newton_quiz_last_choice\":\"ORANGE\""));
+            Assert.IsTrue(endQuizFailed.Contains("\"is_game\":true"));
+        }
     }
 }

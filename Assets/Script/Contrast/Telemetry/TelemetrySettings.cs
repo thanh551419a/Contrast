@@ -183,6 +183,8 @@ namespace Contrast.Telemetry
                     return trackCollectible;
                 case "newton_shot":
                 case "newton_lock":
+                case "newton_quiz_show":
+                case "newton_quiz_answer":
                     return trackNewton;
                 case "player_stuck":
                     return trackPlayerStuck;

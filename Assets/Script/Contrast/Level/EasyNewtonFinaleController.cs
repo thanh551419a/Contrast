@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Contrast.Camera;
+using Contrast.Color;
 using Contrast.Core;
 using Contrast.Data;
 using Contrast.Player;
@@ -119,9 +120,17 @@ namespace Contrast.Level
         public GameObject CalculationPanelGo => calculationPanelGo;
         public GameObject QuizCardGo => quizCardGo;
         public bool IsQuizActive => quizCardGo != null && quizCardGo.activeSelf && !isColorQuizAnsweredCorrectly && wrongQuizAttemptsCount < 2;
+        public bool IsQuizDisplayed => isQuizDisplayed;
+        public bool WasLevelAlreadyCompletedOnStart => wasLevelAlreadyCompletedOnStart;
         public bool IsColorQuizAnsweredCorrectly => isColorQuizAnsweredCorrectly;
         public int WrongQuizAttemptsCount => wrongQuizAttemptsCount;
+        public int TotalQuizSelectionsCount { get; private set; }
+        public string LastChosenQuizColorCode { get; private set; }
         public IReadOnlyList<string> CurrentQuizOptions => currentQuizOptions;
+        public IReadOnlyList<string> CurrentQuizOptionCodes => currentQuizOptionCodes;
+
+        public static event Action<EasyNewtonFinaleController> OnQuizShown;
+        public static event Action<EasyNewtonFinaleController, int, string, string, bool> OnQuizAnswered;
 
         // Presentation & UI
         private GameObject hudCanvasGo;
@@ -157,34 +166,22 @@ namespace Contrast.Level
         private readonly Image[] quizOptionImages = new Image[4];
         private GameObject quizErrorResetButtonGo;
         private readonly string[] currentQuizOptions = new string[4];
+        private readonly string[] currentQuizOptionCodes = new string[4];
         private int wrongQuizAttemptsCount;
         private bool isQuizDisplayed;
         private bool isColorQuizAnsweredCorrectly;
         private bool isBingoAnimPlaying;
         private float bingoAnimTimer;
 
-        private static readonly string[] AllColorChoicesPool =
-        {
-            "Đỏ",
-            "Lục",
-            "Xanh dương",
-            "Vàng",
-            "Cam",
-            "Tím",
-            "Trắng",
-            "Đen",
-            "Chàm"
-        };
-
-        // Per-level memory of the 4 option slots so if 2 wrong options are picked and the level resets,
-        // the 2 unpicked options stay in place and only the 2 picked wrong options are re-randomized.
-        private static readonly string[][] ActiveOptionSlotsByLevel = new string[3][];
+        // Per-level memory of the 4 option codes (from OpticalColorCatalog) so if 2 wrong options are picked
+        // and the level resets, the 2 unpicked options stay in place and only the 2 picked wrong options are re-randomized.
+        private static readonly string[][] ActiveOptionCodeSlotsByLevel = new string[3][];
         private static readonly bool[][] PickedWrongSlotMaskByLevel = new bool[3][];
-        private static readonly HashSet<string>[] EliminatedWrongColorsByLevel =
+        private static readonly HashSet<string>[] EliminatedWrongColorCodesByLevel =
         {
-            new HashSet<string>(),
-            new HashSet<string>(),
-            new HashSet<string>()
+            new HashSet<string>(StringComparer.Ordinal),
+            new HashSet<string>(StringComparer.Ordinal),
+            new HashSet<string>(StringComparer.Ordinal)
         };
 
         // In-world visual markers & lines
@@ -2009,6 +2006,8 @@ namespace Contrast.Level
             isBingoAnimPlaying = false;
             bingoAnimTimer = 0f;
             wrongQuizAttemptsCount = 0;
+            TotalQuizSelectionsCount = 0;
+            LastChosenQuizColorCode = null;
             if (quizCardGo != null)
             {
                 quizCardGo.SetActive(false);
@@ -2048,13 +2047,15 @@ namespace Contrast.Level
             isBingoAnimPlaying = false;
             bingoAnimTimer = 0f;
             wrongQuizAttemptsCount = 0;
+            TotalQuizSelectionsCount = 0;
+            LastChosenQuizColorCode = null;
 
             // Hide bottom-center PhaseTunerPanel while the bottom quiz card is active so they do not overlap
             if (PhaseTunerUI.Instance != null && PhaseTunerUI.Instance.TunerPanelRect != null)
                 PhaseTunerUI.Instance.TunerPanelRect.gameObject.SetActive(false);
 
-            string correctColor = NewtonRingsPresentation.GetWavelengthColorNameVi(CalculatedLambda_nm);
-            PrepareQuizOptions(correctColor);
+            OpticalColorEntry expectedEntry = OpticalColorCatalog.FromWavelengthNm(CalculatedLambda_nm);
+            PrepareQuizOptions(expectedEntry.Code);
 
             if (quizBadgeText != null)
             {
@@ -2097,14 +2098,15 @@ namespace Contrast.Level
 
             quizCardGo.transform.localScale = Vector3.one;
             quizCardGo.SetActive(true);
+            OnQuizShown?.Invoke(this);
         }
 
-        private void PrepareQuizOptions(string correctColor)
+        private void PrepareQuizOptions(string correctCode)
         {
             int lvlIdx = GetCurrentLevelSlotIndex();
-            string[] savedSlots = ActiveOptionSlotsByLevel[lvlIdx];
+            string[] savedSlots = ActiveOptionCodeSlotsByLevel[lvlIdx];
             bool[] wrongMask = PickedWrongSlotMaskByLevel[lvlIdx];
-            HashSet<string> eliminated = EliminatedWrongColorsByLevel[lvlIdx];
+            HashSet<string> eliminated = EliminatedWrongColorCodesByLevel[lvlIdx];
 
             bool hasPartialPreservedSlots = false;
             if (savedSlots != null && wrongMask != null && savedSlots.Length == 4 && wrongMask.Length == 4)
@@ -2122,25 +2124,25 @@ namespace Contrast.Level
             if (hasPartialPreservedSlots)
             {
                 // Keep unpicked options in their exact slots, and only replace the picked wrong slots
-                HashSet<string> usedInCard = new HashSet<string>();
+                HashSet<string> usedInCard = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < 4; i++)
                 {
                     if (!wrongMask[i] && !string.IsNullOrEmpty(savedSlots[i]))
                         usedInCard.Add(savedSlots[i]);
                 }
 
-                // Ensure correctColor is always present among kept or replaced slots
-                bool hasCorrect = usedInCard.Contains(correctColor);
+                // Ensure correctCode is always present among kept or replaced slots
+                bool hasCorrect = usedInCard.Contains(correctCode);
 
-                List<string> candidates = BuildReplacementCandidateList(usedInCard, eliminated, correctColor);
+                List<string> candidates = BuildReplacementCandidateList(usedInCard, eliminated, correctCode);
                 for (int i = 0; i < 4; i++)
                 {
                     if (wrongMask[i])
                     {
                         if (!hasCorrect)
                         {
-                            savedSlots[i] = correctColor;
-                            usedInCard.Add(correctColor);
+                            savedSlots[i] = correctCode;
+                            usedInCard.Add(correctCode);
                             hasCorrect = true;
                         }
                         else if (candidates.Count > 0)
@@ -2153,27 +2155,29 @@ namespace Contrast.Level
                         }
                     }
                     wrongMask[i] = false;
-                    currentQuizOptions[i] = savedSlots[i];
+                    currentQuizOptionCodes[i] = savedSlots[i];
+                    currentQuizOptions[i] = OpticalColorCatalog.GetLabelVi(savedSlots[i]);
                 }
                 return;
             }
 
-            // Fresh initialization of 4 random options (1 correct + 3 random distractors)
+            // Fresh initialization of 4 random options from OpticalColorCatalog (1 correct + 3 random distractors)
             savedSlots = new string[4];
             wrongMask = new bool[4];
             eliminated.Clear();
 
-            List<string> pool = new List<string>(AllColorChoicesPool.Length);
-            for (int i = 0; i < AllColorChoicesPool.Length; i++)
+            IReadOnlyList<OpticalColorEntry> catalog = OpticalColorCatalog.All;
+            List<string> pool = new List<string>(catalog.Count);
+            for (int i = 0; i < catalog.Count; i++)
             {
-                if (AllColorChoicesPool[i] != correctColor)
-                    pool.Add(AllColorChoicesPool[i]);
+                if (!string.Equals(catalog[i].Code, correctCode, StringComparison.Ordinal))
+                    pool.Add(catalog[i].Code);
             }
 
-            savedSlots[0] = correctColor;
+            savedSlots[0] = correctCode;
             for (int i = 1; i < 4 && pool.Count > 0; i++)
             {
-                int pick = UnityEngine.Random.Range(0, pool.Count);
+                int pick = UnityEngine.Random.Range(0, catalog != null ? pool.Count : 0);
                 savedSlots[i] = pool[pick];
                 pool.RemoveAt(pick);
             }
@@ -2187,23 +2191,31 @@ namespace Contrast.Level
                 savedSlots[j] = tmp;
             }
 
-            ActiveOptionSlotsByLevel[lvlIdx] = savedSlots;
+            ActiveOptionCodeSlotsByLevel[lvlIdx] = savedSlots;
             PickedWrongSlotMaskByLevel[lvlIdx] = wrongMask;
             for (int i = 0; i < 4; i++)
-                currentQuizOptions[i] = savedSlots[i];
+            {
+                currentQuizOptionCodes[i] = savedSlots[i];
+                currentQuizOptions[i] = OpticalColorCatalog.GetLabelVi(savedSlots[i]);
+            }
         }
 
         private static List<string> BuildReplacementCandidateList(
             HashSet<string> usedInCard,
             HashSet<string> eliminated,
-            string correctColor)
+            string correctCode)
         {
+            IReadOnlyList<OpticalColorEntry> catalog = OpticalColorCatalog.All;
             List<string> candidates = new List<string>();
-            for (int i = 0; i < AllColorChoicesPool.Length; i++)
+            for (int i = 0; i < catalog.Count; i++)
             {
-                string col = AllColorChoicesPool[i];
-                if (col != correctColor && !usedInCard.Contains(col) && !eliminated.Contains(col))
-                    candidates.Add(col);
+                string code = catalog[i].Code;
+                if (!string.Equals(code, correctCode, StringComparison.Ordinal) &&
+                    !usedInCard.Contains(code) &&
+                    !eliminated.Contains(code))
+                {
+                    candidates.Add(code);
+                }
             }
 
             // If we exhausted the pool across many failures, allow previously eliminated colors except those currently on the card
@@ -2211,11 +2223,11 @@ namespace Contrast.Level
             {
                 eliminated.Clear();
                 candidates.Clear();
-                for (int i = 0; i < AllColorChoicesPool.Length; i++)
+                for (int i = 0; i < catalog.Count; i++)
                 {
-                    string col = AllColorChoicesPool[i];
-                    if (col != correctColor && !usedInCard.Contains(col))
-                        candidates.Add(col);
+                    string code = catalog[i].Code;
+                    if (!string.Equals(code, correctCode, StringComparison.Ordinal) && !usedInCard.Contains(code))
+                        candidates.Add(code);
                 }
             }
 
@@ -2229,14 +2241,24 @@ namespace Contrast.Level
             if (slotIndex < 0 || slotIndex >= 4 || isColorQuizAnsweredCorrectly || wrongQuizAttemptsCount >= 2)
                 return;
 
-            string chosenColor = currentQuizOptions[slotIndex];
-            string correctColor = NewtonRingsPresentation.GetWavelengthColorNameVi(CalculatedLambda_nm);
+            string chosenCode = currentQuizOptionCodes[slotIndex];
+            if (string.IsNullOrEmpty(chosenCode) && OpticalColorCatalog.TryGetByLabelVi(currentQuizOptions[slotIndex], out OpticalColorEntry fallbackChosen))
+                chosenCode = fallbackChosen.Code;
+
+            OpticalColorEntry expectedEntry = OpticalColorCatalog.FromWavelengthNm(CalculatedLambda_nm);
+            string expectedCode = expectedEntry.Code;
+            string correctColor = expectedEntry.LabelVi;
+            string chosenColor = OpticalColorCatalog.GetLabelVi(chosenCode);
             int lvlIdx = GetCurrentLevelSlotIndex();
 
-            Debug.Log($"[UI_BUTTON][NewtonQuiz] Clicked QuizOption_{slotIndex} ('{chosenColor}', correct='{correctColor}')");
+            TotalQuizSelectionsCount++;
+            LastChosenQuizColorCode = chosenCode;
+            bool isCorrect = string.Equals(chosenCode, expectedCode, StringComparison.Ordinal);
+
+            Debug.Log($"[UI_BUTTON][NewtonQuiz] Clicked QuizOption_{slotIndex} ('{chosenColor}' [{chosenCode}], correct='{correctColor}' [{expectedCode}])");
             Contrast.Audio.ContrastAudioManager.Instance?.PlayButtonClick();
 
-            if (chosenColor == correctColor)
+            if (isCorrect)
             {
                 // CORRECT! Mark level completed, start Bingo animation + radial Newton ring color bloom
                 isColorQuizAnsweredCorrectly = true;
@@ -2246,9 +2268,9 @@ namespace Contrast.Level
                 Config.Instance.MarkLevelCompletedByWavelength(sourceLambda);
                 Config.Instance.SetLevelCompleted(lvlIdx, true);
 
-                ActiveOptionSlotsByLevel[lvlIdx] = null;
+                ActiveOptionCodeSlotsByLevel[lvlIdx] = null;
                 PickedWrongSlotMaskByLevel[lvlIdx] = null;
-                EliminatedWrongColorsByLevel[lvlIdx].Clear();
+                EliminatedWrongColorCodesByLevel[lvlIdx].Clear();
 
                 Color spectralCol = NewtonRingsPresentation.WavelengthToRgb(sourceLambda);
                 Color spectralAccent = Color.Lerp(spectralCol, Color.white, 0.30f);
@@ -2282,6 +2304,8 @@ namespace Contrast.Level
                     quizFeedbackText.text = "Hệ vân tròn Newton đang khôi phục màu sắc quang học thực tế...";
                     quizFeedbackText.color = LabStyleUI.TextPrimary;
                 }
+
+                OnQuizAnswered?.Invoke(this, TotalQuizSelectionsCount, chosenCode, expectedCode, true);
                 return;
             }
 
@@ -2290,7 +2314,8 @@ namespace Contrast.Level
             if (PickedWrongSlotMaskByLevel[lvlIdx] == null || PickedWrongSlotMaskByLevel[lvlIdx].Length != 4)
                 PickedWrongSlotMaskByLevel[lvlIdx] = new bool[4];
             PickedWrongSlotMaskByLevel[lvlIdx][slotIndex] = true;
-            EliminatedWrongColorsByLevel[lvlIdx].Add(chosenColor);
+            if (!string.IsNullOrEmpty(chosenCode))
+                EliminatedWrongColorCodesByLevel[lvlIdx].Add(chosenCode);
 
             if (wrongQuizAttemptsCount == 1)
             {
@@ -2339,6 +2364,8 @@ namespace Contrast.Level
                     quizFeedbackText.color = LabStyleUI.TextSecondary;
                 }
             }
+
+            OnQuizAnswered?.Invoke(this, TotalQuizSelectionsCount, chosenCode, expectedCode, false);
         }
 
         public void ComputePhysicalWavelength()
@@ -2573,6 +2600,8 @@ namespace Contrast.Level
             isBingoAnimPlaying = false;
             bingoAnimTimer = 0f;
             wrongQuizAttemptsCount = 0;
+            TotalQuizSelectionsCount = 0;
+            LastChosenQuizColorCode = null;
             if (apparatusVisuals != null)
                 apparatusVisuals.SetColorRevealedImmediate(wasLevelAlreadyCompletedOnStart);
             if (wavelengthTagText != null)

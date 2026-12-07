@@ -4460,6 +4460,13 @@ namespace Contrast.Tests
                        Contrast.Presentation.NewtonRingsPresentation.GetWavelengthColorNameVi(650f) == "Đỏ" &&
                        Contrast.Presentation.NewtonRingsPresentation.GetWavelengthColorNameVi(470f) == "Xanh dương",
                 "NewtonColor_04_SpectralLabelsVi", "550/650/470 nm Vietnamese spectral band labels are 'Lục', 'Đỏ', and 'Xanh dương'");
+            AssertTrue(Contrast.Color.OpticalColorCatalog.Count == 18 &&
+                       Contrast.Color.OpticalColorCatalog.FromWavelengthNm(550f).Code == "GREEN" &&
+                       Contrast.Color.OpticalColorCatalog.FromWavelengthNm(650f).Code == "RED" &&
+                       Contrast.Color.OpticalColorCatalog.FromWavelengthNm(470f).Code == "BLUE" &&
+                       Contrast.Color.OpticalColorCatalog.TryGetByCode("ULTRAVIOLET", out var uvEntry) && uvEntry.LabelVi == "Tử ngoại" &&
+                       Contrast.Color.OpticalColorCatalog.TryGetByCode("INFRARED", out var irEntry) && irEntry.LabelVi == "Hồng ngoại",
+                "NewtonColor_05_OpticalColorCatalogSSOT", "OpticalColorCatalog provides 18 canonical color entries as single source of truth");
 
             // 4. Verify MainMenuUI directly opens the single Gameplay panel + Animated Showcase + Settings + Exit
             GameObject directMenuGo = new GameObject("DirectGameplayMainMenuTest");

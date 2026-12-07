@@ -202,6 +202,26 @@ namespace TrackingLogSDK
             _level.SetResultValue(key, value);
         }
 
+        public void SetDefaultLevelField(string key, object value)
+        {
+            _level.SetDefaultLevelField(key, value);
+        }
+
+        public void RemoveDefaultLevelField(string key)
+        {
+            _level.RemoveDefaultLevelField(key);
+        }
+
+        public void SetLevelField(string key, object value)
+        {
+            _level.SetLevelField(key, value);
+        }
+
+        public void RemoveLevelField(string key)
+        {
+            _level.RemoveLevelField(key);
+        }
+
         public void PauseLevel(string reason = "menu")
         {
             _pausedByFocusLoss = false;

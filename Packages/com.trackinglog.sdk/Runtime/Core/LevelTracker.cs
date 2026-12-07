@@ -12,6 +12,8 @@ namespace TrackingLogSDK
         private readonly List<LevelSubEvent> _allEvents = new List<LevelSubEvent>();
         private readonly List<LevelSubEvent> _deltaEvents = new List<LevelSubEvent>();
         private readonly Dictionary<string, object> _persistentResult = new Dictionary<string, object>(StringComparer.Ordinal);
+        private readonly Dictionary<string, object> _defaultLevelFields = new Dictionary<string, object>(StringComparer.Ordinal);
+        private readonly Dictionary<string, object> _levelFields = new Dictionary<string, object>(StringComparer.Ordinal);
 
         private Func<IDictionary<string, object>> _resultProvider;
         private float _inProgressTimerSec;
@@ -49,6 +51,11 @@ namespace TrackingLogSDK
             _allEvents.Clear();
             _deltaEvents.Clear();
             _persistentResult.Clear();
+            _levelFields.Clear();
+            foreach (KeyValuePair<string, object> kv in _defaultLevelFields)
+            {
+                _levelFields[kv.Key] = kv.Value;
+            }
             _resultProvider = null;
 
             return new LevelPayloadData
@@ -63,7 +70,8 @@ namespace TrackingLogSDK
                 LoseReason = null,
                 LevelType = LevelType,
                 Events = Array.Empty<LevelSubEvent>(),
-                Result = new Dictionary<string, object>(0)
+                Result = new Dictionary<string, object>(0),
+                CustomFields = BuildLevelFieldsSnapshot()
             };
         }
 
@@ -80,6 +88,48 @@ namespace TrackingLogSDK
             }
 
             _persistentResult[key] = value;
+        }
+
+        public void SetDefaultLevelField(string key, object value)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            _defaultLevelFields[key] = value;
+            if (IsActive && !_levelFields.ContainsKey(key))
+            {
+                _levelFields[key] = value;
+            }
+        }
+
+        public void RemoveDefaultLevelField(string key)
+        {
+            if (!string.IsNullOrEmpty(key))
+            {
+                _defaultLevelFields.Remove(key);
+            }
+        }
+
+        public void SetLevelField(string key, object value)
+        {
+            if (!IsActive || string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            _levelFields[key] = value;
+        }
+
+        public void RemoveLevelField(string key)
+        {
+            if (!IsActive || string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            _levelFields.Remove(key);
         }
 
         public void RecordEvent(string eventName, string value)
@@ -188,7 +238,8 @@ namespace TrackingLogSDK
                 LoseReason = null,
                 LevelType = LevelType,
                 Events = eventsSnapshot,
-                Result = BuildMergedResult(null)
+                Result = BuildMergedResult(null),
+                CustomFields = BuildLevelFieldsSnapshot()
             };
 
             return true;
@@ -218,7 +269,8 @@ namespace TrackingLogSDK
                 LoseReason = normalizedLoseReason,
                 LevelType = LevelType,
                 Events = new List<LevelSubEvent>(_allEvents),
-                Result = BuildMergedResult(finalResult)
+                Result = BuildMergedResult(finalResult),
+                CustomFields = BuildLevelFieldsSnapshot()
             };
 
             IsActive = false;
@@ -226,9 +278,17 @@ namespace TrackingLogSDK
             _allEvents.Clear();
             _deltaEvents.Clear();
             _persistentResult.Clear();
+            _levelFields.Clear();
             _resultProvider = null;
 
             return payload;
+        }
+
+        private Dictionary<string, object> BuildLevelFieldsSnapshot()
+        {
+            return _levelFields.Count > 0
+                ? new Dictionary<string, object>(_levelFields, StringComparer.Ordinal)
+                : null;
         }
 
         private Dictionary<string, object> BuildMergedResult(IDictionary<string, object> overrideResult)

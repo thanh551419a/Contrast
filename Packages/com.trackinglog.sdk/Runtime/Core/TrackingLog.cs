@@ -225,6 +225,26 @@ namespace TrackingLogSDK
             if (_engine != null) _engine.SetLevelResultValue(key, value);
         }
 
+        public static void SetDefaultLevelField(string key, object value)
+        {
+            if (_engine != null) _engine.SetDefaultLevelField(key, value);
+        }
+
+        public static void RemoveDefaultLevelField(string key)
+        {
+            if (_engine != null) _engine.RemoveDefaultLevelField(key);
+        }
+
+        public static void SetLevelField(string key, object value)
+        {
+            if (_engine != null) _engine.SetLevelField(key, value);
+        }
+
+        public static void RemoveLevelField(string key)
+        {
+            if (_engine != null) _engine.RemoveLevelField(key);
+        }
+
         public static void PauseLevel(string reason = "menu")
         {
             if (_engine != null) _engine.PauseLevel(reason);
