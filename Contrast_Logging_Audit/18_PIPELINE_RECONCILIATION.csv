@@ -1,0 +1,16 @@
+envelope_seq,action,action_name,level_id,attempt,stage1_sdk_captured,stage2_file_transport,stage3_mock_http,stage4_remote_server
+1,session_track,start,,0,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+2,level_track,start,L01,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+3,level_track,in_progress,L01,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+4,level_track,in_progress,L01,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+5,level_track,in_progress,L01,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+6,level_track,end,L01,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+7,level_track,start,L02,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+8,level_track,in_progress,L02,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+9,level_track,end,L02,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+10,level_track,start,L03,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+11,level_track,in_progress,L03,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+12,level_track,end,L03,1,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+13,level_track,retry,L03,2,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+14,level_track,end,L03,2,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED
+15,session_track,end,,0,CAPTURED,WRITTEN,HTTP_200,NOT_VERIFIED

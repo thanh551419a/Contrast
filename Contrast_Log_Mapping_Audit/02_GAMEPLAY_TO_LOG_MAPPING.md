@@ -1,0 +1,58 @@
+# 02 — Authoritative Logging Contract & Complete Gameplay-to-Log Mapping
+
+## Phase 01 — Discovered Authoritative Contract (`Form_Log_game_hóa_(2).xlsx` & `Mapping_Contrast - bài 1`)
+
+### A. Event Hierarchy & Aggregation Rules
+1. **Standalone Envelope Events (`4`)**:
+   - `session_track` (`action_name`: `start`, `end`): Standalone session lifecycle payloads under collection `B1Quang`.
+   - `level_track` (`action_name`: `start`, `retry`): Emitted once at level entry/reload with `events: []`, `result: {}`, `is_game: null`.
+   - `level_track` (`action_name`: `in_progress`): Sent every `5` seconds (`InProgressIntervalSeconds = 5f`) containing delta `events[]` since last tick (`InProgressDeltaEventsOnly = true`) and live `result` snapshot (Schema D55), plus `is_game` (`null` -> `true` on real input).
+   - `level_track` (`action_name`: `end`, `action_type`: `win` / `lose` / `quit_level` / `quit_app`): Emitted once at attempt termination with cumulative `events[]` for the entire attempt and final `result` snapshot.
+2. **Nested Sub-Events Inside `level_track.events[]` (`20` Required Event Types)**:
+   - Platform & Phase Mechanics (`5`): `checkpoint_reached`, `phase_tune`, `phase_switch`, `phase_pass`, `phase_blocked`
+   - Jump & Life Cycle (`4`): `jump_land`, `jump_fail`, `player_death`, `respawn`
+   - Collectibles (`2`): `collectible_seen`, `collectible_pickup`
+   - Newton Orbit Finale (`5`): `newton_enter`, `newton_rail_enter`, `newton_shot`, `newton_lock`, `newton_complete`
+   - Pause / Resume (`2`): `pause`, `resume`
+   - Light Wavelength Quiz (`2`): `newton_quiz_show`, `newton_quiz_answer`
+3. **Actions Explicitly Excluded From Telemetry**:
+   - **Per-frame continuous movement / phase polling**: Excluded unless a state transition occurs (`Log_Game` sheet: *"không log pha/va chạm theo từng frame"*).
+   - **`PlayerState.Stuck` entry/recovery**: Not a required event; **`Stuck` is NOT `Dead`** and must not generate `player_death` or `respawn`.
+   - **Test Mode / Free Move (`pc.IsTestModeActive`, key `T`)**: Explicitly excluded (`ContrastTelemetryObserver.cs:242-289`).
+
+### B. Field Ownership Separation
+- **CONTRAST-OWNED**: `level_id` (`L01`/`L02`/`L03`), `level_type` (`normal`), `action_name`, `action_type`, `lose_reason` (`quiz_failed` or `null`), `is_game` (`null`/`true`/`false`), all `20` sub-event `event_name` + pipe-delimited `value` strings, and all `37` D55 `result` fields.
+- **HOST-PROVIDED / EXTERNAL CONFIG**: `user_id`, `user`, `user_name` (optional), `game_id` (`physic_game`), `collection` (`B1Quang`), `game_version`, `build_id`, `country`, `CustomMetadata`.
+- **SDK-GENERATED**: `session_id`, `timestamp`, `start_time`, `end_time`, `duration`, `events[].time_tick`, `attemp_id`, `platform`, `browser`, `device_model`, `os_version`.
+
+---
+
+## Phase 02 — Complete Gameplay-to-Log Mapping Table
+
+| Event | Gameplay Logic | Trigger Condition | Source Location | Logging Call | Expected Cardinality | Actual Log Reference | Status |
+|---|---|---|---|---|---|---|---|
+| `session_track` (`start` / `end`) | Module init & quit/unload | `ContrastTelemetryObserver.Awake` -> `EnsureTrackingSdkInitialized`; `OnApplicationQuit` -> `EndSession` | `ContrastTelemetryObserver.cs:155,193-197,1325-1373` | `TrackingLog.StartSession()` / `EndSession()` | `1` start + `1` end per session | `env#1` (`start`), `env#15` (`end`) | `PARTIAL PASS` (`NEW-03`: overwrites host `user_id`) |
+| `level_track` (`start` / `retry`) | New level loaded or restarted | `!ReferenceEquals(currentData, observedLevelData)` in `LateUpdate`; retry after `isRetry = currentAttempt > 1` | `ContrastTelemetryObserver.cs:227-231,297-364,412-420` | `StartLevel(id,"normal")` / `RetryLevel(id,"normal")` | `1` per attempt | `env#2,7,10` (`start`), `env#13` (`retry`) | `PARTIAL PASS` (`LOG-002` restart via `Debug.Log`) |
+| `level_track` (`in_progress`) | Periodic 5s gameplay snapshot | `TrackingRunner.Update()` -> `TrackingEngine.Tick()` (`interval = 5f`) | `ContrastTelemetryObserver.cs:362,1349-1350`; `TrackingRunner.cs:34-36` | `TrackingEngine.Tick()` delta flush | `floor(activeSec / 5)` per attempt | `env#3,4,5,8,11` | `PASS` (Static; D55 fields need PlayMode) |
+| `level_track` (`end`) | Win / 2x Quiz Fail / Exit / Quit | `GameState.Won`, 2nd wrong quiz (`quiz_failed`), `MainMenu`/`LevelSelect`/`Editing`, `Restart`, `OnApplicationQuit` | `ContrastTelemetryObserver.cs:179-191,385-394,429-475,1193-1197` | `TrackingLog.EndLevel(actionType, loseReason, result)` | `1` per closed attempt | `env#6` (`win`), `env#9` (`quit_level`), `env#12` (`lose`), `env#14` (`quit_app`) | `PARTIAL PASS` (`LOG-004`, `LOG-007`) |
+| `checkpoint_reached` | Player touches higher checkpoint | `LevelMarker(CheckPoint)` sets spawn & logs `[CHECKPOINT] reached` -> `cpIndex > CheckpointIndex` | `LevelLoader.cs:495-509`; `ContrastTelemetryObserver.cs:421-426,756-781` | `RecordSubEvent("checkpoint_reached", ...)` | `1` per newly reached CP | `env#3` (`cp_1|1` legacy harness string) | `PARTIAL PASS` (`LOG-002` `Debug.Log`; PlayMode UNVERIFIED) |
+| `phase_tune` | Continuous phase-angle change | `|DeltaAngle| > phaseTuneEpsilon` start/reverse/stop or flush on death/pause/end | `PlayerController.cs:350-353`; `ContrastTelemetryObserver.cs:502-545,613-634` | `RecordSubEvent("phase_tune", ...)` | `1` per continuous hold segment | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `phase_switch` | Intensity band crossing during tune | `!string.Equals(prevState, curState)` during non-zero `tuneDir` | `ContrastTelemetryObserver.cs:533-540` | `RecordSubEvent("phase_switch", ...)` | `1` per `BRIGHT`/`TUNING`/`DARK` crossing | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `phase_pass` | Begin overlap with matching platform | `!plat.IsUniversal && plat.Logical == CurrentColor && playerRect.Overlaps(platRect)` edge false->true | `ContrastTelemetryObserver.cs:668-689` | `RecordSubEvent("phase_pass", ...)` | `1` per overlap entry | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `phase_blocked` | Blocked X against wall or Y against ceiling | `tryingMoveX` / `tryingMoveUp` near solid `ColorPlatform` | `ContrastTelemetryObserver.cs:697-737` | `RecordSubEvent("phase_blocked", ...)` | `1` per contact edge | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `jump_land` | Real jump lands on platform | `TotalJumpsExecuted` delta sets `HasActiveJump`; landing when `IsGrounded && airTime > 0.01f` | `PlayerController.cs:402-417`; `ContrastTelemetryObserver.cs:588-607` | `RecordSubEvent("jump_land", ...)` | `1` per landed jump | `env#3` (`1|pl_mid|0.62|0` legacy harness string) | `FAIL` (`NEW-01`: buffered jump drops `jump_land`) |
+| `jump_fail` | Open jump ends by death | `HasActiveJump && OnPlayerDiedObserved` | `ContrastTelemetryObserver.cs:805-811` | `RecordSubEvent("jump_fail", ...)` | `1` per fatal jump | `NONE` | `PARTIAL PASS` (`LOG-002`, `LOG-006` cause check) |
+| `player_death` | Void kill-Y death (`y < deathY`) | `transform.position.y < effectiveDeathY` -> `Die()` -> `OnPlayerDied()` -> `[FLOW][AUTO_RESPAWN]` OR `pc.State == Dead` | `PlayerController.cs:489-497,740-763`; `GameManager.cs:735-750`; `ContrastTelemetryObserver.cs:277-281,402-411,783-825` | `RecordSubEvent("player_death", ...)` | `1` per death (`11` fields) | `NONE` | `PARTIAL PASS` (`LOG-002`; `Observe:801` dead `Stuck` branch) |
+| `respawn` | Player returns from death to Play | `metrics.WaitingForRespawn && pc.State != PlayerState.Dead` | `GameManager.cs:875-891`; `ContrastTelemetryObserver.cs:267-270,827-851` | `RecordSubEvent("respawn", ...)` | `1` per death/respawn | `env#3` (`void|cp_1|1.2` legacy harness string) | `PARTIAL PASS` (Coupled to death detection `LOG-002`) |
+| `collectible_seen` | Unowned Quang Diem enters camera | WorldToViewportPoint in `[0,1]` for uncollected/unowned item | `ContrastTelemetryObserver.cs:870-899` | `RecordSubEvent("collectible_seen", ...)` | `<= 1` per item/attempt | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `collectible_pickup` | Player collects Quang Diem | `QuangDiemItem.Collect()` invokes `OnCollected` | `LevelLoader.cs:473-483`; `LevelMarker.cs:238-259`; `ContrastTelemetryObserver.cs:901-924` | `RecordSubEvent("collectible_pickup", ...)` | `1` per newly collected item | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `newton_enter` | Player enters Newton chamber zone | `newton.IsZoneActive && !metrics.NewtonEnterLogged` | `EasyNewtonFinaleController.cs:1539-1548`; `ContrastTelemetryObserver.cs:950-958` | `RecordSubEvent("newton_enter", ...)` | `1` per attempt | `env#4` (`3|5|550`), `env#11` (`2|5|470`) | `FAIL` (`LOG-004` k=6/7 vs 5) |
+| `newton_rail_enter` | Player steps onto orbit rail K or I | `pc.IsGrounded && GroundedPlatform == PlatformK/I` change | `ContrastTelemetryObserver.cs:548-577` | `RecordSubEvent("newton_rail_enter", ...)` | `1` per rail mount edge | `NONE` | `STATIC PASS` (PlayMode UNVERIFIED) |
+| `newton_shot` | Player presses `X` capture pulse | `newton.MarkEventSequence != prevNewtonMarkSeq` | `EasyNewtonFinaleController.cs:1710-1728`; `ContrastTelemetryObserver.cs:961-1037` | `RecordSubEvent("newton_shot", ...)` | `1` per active capture shot | `env#4`, `env#11` (legacy harness string) | `FAIL` (`NEW-02` fires during Reveal/Dead; `LOG-004`) |
+| `newton_lock` | Capture pulse advances step K/I/KP | `newton.CurrentStep != prevNewtonStep` after `MarkEventSequence` change | `ContrastTelemetryObserver.cs:965,1039-1059` | `RecordSubEvent("newton_lock", ...)` | `3` locks (`K`, `I`, `KP`) | `env#4`, `env#11` (legacy harness string) | `PARTIAL PASS` (Harness syntax mismatch) |
+| `newton_complete` | All 3 markers locked -> Reveal begins | `newton.CurrentStep >= NewtonFinaleStep.Reveal && !NewtonCompleteLogged` | `EasyNewtonFinaleController.cs:2371-2397`; `ContrastTelemetryObserver.cs:1063-1082` | `RecordSubEvent("newton_complete", ...)` | `1` per completed finale | `env#4` (`3|5|2.805|0.492|550|8.0`), `env#11` (`2|5|...`) | `FAIL` (`LOG-004` logs `6`/`7` with `k=5` physics) |
+| `pause` | In-game Pause menu (`Esc` / button) | `GameState.Playing -> GameState.Paused` | `GameManager.cs:698-705`; `ContrastTelemetryObserver.cs:371-378` | `TrackingLog.PauseLevel("menu")` | `1` per pause entry | `env#6` (`menu`), `env#9` (`menu`) | `PASS` (Caveat: `TrackingRunner:151` `focus_lost` does not pause game) |
+| `resume` | Close pause menu / continue play | `GameState.Paused -> GameState.Playing` ONLY | `GameManager.cs:707-714`; `ContrastTelemetryObserver.cs:379-384,434-438`; `LevelTracker.cs:155,169` | `TrackingLog.ResumeLevel()` | `1` per genuine resume; `0` on quit | `env#6` (`"0"`), `env#9` (unexpected `"0"`) | `FAIL` (`LOG-005` `0` duration; `LOG-007` false emit on quit) |
+| `newton_quiz_show` | Quiz card opens after 2.55s reveal | `EasyNewtonFinaleController.OnQuizShown` invoked | `EasyNewtonFinaleController.cs:2049-2101`; `ContrastTelemetryObserver.cs:1123-1142` | `RecordSubEvent("newton_quiz_show", ...)` | `1` if not previously won; `0` on replay | `env#5` (`GREEN|550|...`), `env#11` (`BLUE|470|...`) | `PASS` |
+| `newton_quiz_answer` | Player clicks quiz option button | `EasyNewtonFinaleController.OnQuizAnswered` invoked (max 2 picks) | `EasyNewtonFinaleController.cs:2241-2369`; `ContrastTelemetryObserver.cs:1144-1198` | `RecordSubEvent("newton_quiz_answer", ...)` | `1..2` per quiz | `env#5` (`bingo`), `env#11` (`retry_allowed`, `failed_reset`) | `PASS` |
+| *Non-Required: `Stuck`* | Player inside overlapping solid | `result.IsStuck == true -> State = PlayerState.Stuck` (distinct from `Dead`) | `PlayerController.cs:470-475` | **None (Intentional)** | `0` (`Stuck != Dead`) | `NONE` | `PASS` (Revalidated `LOG-006`) |

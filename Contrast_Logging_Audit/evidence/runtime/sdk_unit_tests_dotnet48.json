@@ -1,0 +1,87 @@
+﻿{
+    "ran_at_utc":  "2026-12-07T09:15:05.1102097Z",
+    "runtime":  ".NET Framework 4.8.10008.0",
+    "assembly":  "y:\\Contrast\\My project\\Sperush_Contrast\\Temp\\Bin\\Debug\\TrackingLogSDK.Editor.Tests.dll",
+    "total":  11,
+    "passed":  9,
+    "failed":  2,
+    "tests":  [
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "JsonWriter_SerializesNullEscapingUtf8AndInvariantFloats",
+                      "status":  "PASS",
+                      "duration_ms":  16.44,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "SessionTrack_AttachesCommonMetadata_NoDuplicateSessionId_AndExcludesBackground",
+                      "status":  "FAIL",
+                      "duration_ms":  284.65,
+                      "error":  "  Expected: True\r\n  But was:  False\r\n"
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "LevelTrack_Lifecycle_StartInProgressDelta_PauseExcluded_EndFullEvents",
+                      "status":  "PASS",
+                      "duration_ms":  11.88,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "LevelTrack_LoseQuitAndRetry_EnforcesLoseReasonAndIncrementsAttemptAcrossReload",
+                      "status":  "PASS",
+                      "duration_ms":  0.64,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "UserAgentParser_DetectsMajorBrowsersAndPlatforms",
+                      "status":  "PASS",
+                      "duration_ms":  45.3,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "DispatchQueue_RetriesWithExponentialBackoff_AndPersistsOffline",
+                      "status":  "PASS",
+                      "duration_ms":  20.81,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "HandleApplicationQuit_IsIdempotent_AndFlushesQuitAppAndSessionEnd",
+                      "status":  "FAIL",
+                      "duration_ms":  2.14,
+                      "error":  "  Expected: True\r\n  But was:  False\r\n"
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "WrappedPayloadAndCustomEvents_SerializeExpectedStructure",
+                      "status":  "PASS",
+                      "duration_ms":  0.96,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "BackendContract_UsesDefaultEndpoint_CollectionActionAndUserFields",
+                      "status":  "PASS",
+                      "duration_ms":  0.72,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "ConfigSerializer_PartialJsonPreservesDefaults_AndFullRoundTripWorks",
+                      "status":  "PASS",
+                      "duration_ms":  10.42,
+                      "error":  ""
+                  },
+                  {
+                      "fixture":  "TrackingLogSDK.Tests.TrackingLogCoreTests",
+                      "test_name":  "LevelTrack_CustomTopLevelIsGameField_SupportsNullTrueFalseAndResetsAcrossAttempts",
+                      "status":  "PASS",
+                      "duration_ms":  1.9,
+                      "error":  ""
+                  }
+              ]
+}

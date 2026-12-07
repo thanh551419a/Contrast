@@ -1,0 +1,34 @@
+expected_seq,scenario,spec_id,collection,action,action_name,action_type,level_id,attemp_id,sub_event_name,required_fields,source_spec_ref
+1,S1,SESS-START,B1Quang,session_track,start,,,,user_id;user_name;session_id;game_id;game_version;build_id;platform;device_model;os_version;browser,SDK Backend Contract & Contrast Form
+2,S1,LVL-START-L01,B1Quang,level_track,start,,L01,1,,"user_id;user_name;session_id;level_id;attemp_id;start_time;is_game=null",Level Lifecycle Start
+3,S1,SUB-JUMP-1,B1Quang,level_track,in_progress,,L01,1,jump,event_name;value;is_game=false;user_name,Mapping_Contrast / jump
+4,S1,SUB-JUMP-LAND-1,B1Quang,level_track,in_progress,,L01,1,jump_land,event_name;value;is_game=false;user_name,Mapping_Contrast / jump_land
+5,S1,SUB-COLOR-SWITCH,B1Quang,level_track,in_progress,,L01,1,color_switch,event_name;value;is_game=false;user_name,Mapping_Contrast / color_switch
+6,S1,SUB-CHECKPOINT-1,B1Quang,level_track,in_progress,,L01,1,checkpoint_reached,event_name;value;is_game=false;user_name,Mapping_Contrast / checkpoint_reached
+7,S1,SUB-RESPAWN-CRUSH,B1Quang,level_track,in_progress,,L01,1,respawn,"cause=crush;checkpoint;delay;user_name",Mapping_Contrast / respawn
+8,S1,SUB-PHASE-COMPLETE,B1Quang,level_track,in_progress,,L01,1,phase_complete,event_name;value;is_game=false;user_name,Mapping_Contrast / phase_complete
+9,S1,SUB-NEWTON-ENTER,B1Quang,level_track,in_progress,,L01,1,newton_enter,"i=3;k=6;lambda=550;user_name",L01.json & Mapping_Contrast / newton_enter
+10,S1,SUB-NEWTON-SHOT,B1Quang,level_track,in_progress,,L01,1,newton_shot,"shot=1;i=3;k=6;b_mm;user_name",L01.json & Mapping_Contrast / newton_shot
+11,S1,SUB-NEWTON-LOCK,B1Quang,level_track,in_progress,,L01,1,newton_lock,"i=3;k=6;B_mm;b_mm;lambda=550;user_name",L01.json & Mapping_Contrast / newton_lock
+12,S1,SUB-NEWTON-COMPLETE,B1Quang,level_track,in_progress,,L01,1,newton_complete,"i=3;k=6;B_mm;b_mm;lambda=550;duration;user_name",L01.json & Mapping_Contrast / newton_complete
+13,S1,N-QUIZ-L1-SHOW,B1Quang,level_track,in_progress,,L01,1,newton_quiz_show,"expected=GREEN;lambda=550;opts;user_name",Newton Quiz Additions / N-QUIZ-L1
+14,S1,N-QUIZ-L1-ANS,B1Quang,level_track,in_progress,,L01,1,newton_quiz_answer,"attempt=1;chosen=GREEN;expected=GREEN;outcome=bingo;user_name",Newton Quiz Additions / N-QUIZ-L1
+15,S1,LVL-PAUSE-L01,B1Quang,level_track,in_progress,,L01,1,pause,"reason=menu;user_name",Mapping_Contrast / pause
+16,S1,LVL-RESUME-L01,B1Quang,level_track,in_progress,,L01,1,resume,"pause_duration_sec=4.5;user_name",Mapping_Contrast / resume
+17,S1,LVL-END-WIN-L01,B1Quang,level_track,end,win,L01,1,,"action_type=win;is_game=false;result.*;user_name",Level Lifecycle End & Schema D55
+18,S2,LVL-START-L02,B1Quang,level_track,start,,L02,1,,"level_id=L02;attemp_id=1;is_game=null;user_name",Level Lifecycle Start
+19,S2,SUB-JUMP-L02,B1Quang,level_track,in_progress,,L02,1,jump,event_name;value;is_game=true;user_name,Mapping_Contrast / jump
+20,S2,LVL-PAUSE-L02,B1Quang,level_track,in_progress,,L02,1,pause,"reason=menu;user_name",Mapping_Contrast / pause
+21,S2,LVL-END-QUIT-L02,B1Quang,level_track,end,quit_level,L02,1,,"action_type=quit_level;is_game=true;no_resume_on_quit;user_name",Level Lifecycle End / Quit from Pause
+22,S3,LVL-START-L03,B1Quang,level_track,start,,L03,1,,"level_id=L03;attemp_id=1;is_game=null;user_name",Level Lifecycle Start
+23,S3,SUB-NEWTON-ENTER-L03,B1Quang,level_track,in_progress,,L03,1,newton_enter,"i=2;k=7;lambda=470;user_name",L03.json & Mapping_Contrast / newton_enter
+24,S3,SUB-NEWTON-SHOT-L03,B1Quang,level_track,in_progress,,L03,1,newton_shot,"shot=1;i=2;k=7;b_mm;user_name",L03.json & Mapping_Contrast / newton_shot
+25,S3,SUB-NEWTON-LOCK-L03,B1Quang,level_track,in_progress,,L03,1,newton_lock,"i=2;k=7;B_mm;b_mm;lambda=470;user_name",L03.json & Mapping_Contrast / newton_lock
+26,S3,SUB-NEWTON-COMPLETE-L03,B1Quang,level_track,in_progress,,L03,1,newton_complete,"i=2;k=7;B_mm;b_mm;lambda=470;duration;user_name",L03.json & Mapping_Contrast / newton_complete
+27,S3,N-QUIZ-L3-SHOW,B1Quang,level_track,in_progress,,L03,1,newton_quiz_show,"expected=BLUE;lambda=470;opts;user_name",Newton Quiz Additions / N-QUIZ-L3
+28,S3,N-QUIZ-L3-ANS-1,B1Quang,level_track,in_progress,,L03,1,newton_quiz_answer,"attempt=1;chosen=VIOLET;expected=BLUE;outcome=retry_allowed;user_name",Newton Quiz Additions / N-QUIZ-L3
+29,S3,N-QUIZ-L3-ANS-2,B1Quang,level_track,in_progress,,L03,1,newton_quiz_answer,"attempt=2;chosen=INDIGO;expected=BLUE;outcome=failed_reset;user_name",Newton Quiz Additions / N-QUIZ-L3
+30,S3,LVL-END-LOSE-L03,B1Quang,level_track,end,lose,L03,1,,"action_type=lose;lose_reason=quiz_failed;result.newton_k=7;user_name",Newton Quiz Fail -> Lose
+31,S3,LVL-RETRY-L03,B1Quang,level_track,retry,,L03,2,,"attemp_id=2;is_game=null;user_name",Level Lifecycle Retry
+32,S4,LVL-QUIT-ON-EXIT-L03,B1Quang,level_track,end,quit_app,L03,2,,"action_type=quit_app;user_name",Application Quit Flush
+33,S4,SESS-END,B1Quang,session_track,end,,,,end_time;duration;user_name,Session Lifecycle End

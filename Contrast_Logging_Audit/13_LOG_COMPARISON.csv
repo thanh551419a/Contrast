@@ -1,0 +1,34 @@
+expected_seq,scenario,spec_id,action,action_name,level_id,attempt,sub_event_name,expected_value,actual_ref,actual_value,status,issues
+1,S1,SESS-START,session_track,start,,0,,,env#1,session_track:start,FIELD_MISMATCH,missing user_name (LOG-001)
+2,S1,LVL-START-L01,level_track,start,L01,1,,,env#2,level_track:start,FIELD_MISMATCH,missing user_name (LOG-001)
+3,S1,SUB-JUMP-1,level_track,in_progress,L01,1,jump,1|pl_start|0.5|0,env#3,1|pl_start|0.5|0,FIELD_MISMATCH,missing user_name (LOG-001)
+4,S1,SUB-JUMP-LAND-1,level_track,in_progress,L01,1,jump_land,1|pl_mid|0.62|0,env#3,1|pl_mid|0.62|0,FIELD_MISMATCH,missing user_name (LOG-001)
+5,S1,SUB-COLOR-SWITCH,level_track,in_progress,L01,1,color_switch,phase_1|WHITE->RED|0->1.571,env#3,phase_1|WHITE->RED|0->1.571,FIELD_MISMATCH,missing user_name (LOG-001)
+6,S1,SUB-CHECKPOINT-1,level_track,in_progress,L01,1,checkpoint_reached,cp_1|1,env#3,cp_1|1,FIELD_MISMATCH,missing user_name (LOG-001)
+7,S1,SUB-RESPAWN-CRUSH,level_track,in_progress,L01,1,respawn,crush|cp_1|1.2,env#3,void|cp_1|1.2,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='crush|cp_1|1.2' actual='void|cp_1|1.2'
+8,S1,SUB-PHASE-COMPLETE,level_track,in_progress,L01,1,phase_complete,phase_1|1,env#3,phase_1|1,FIELD_MISMATCH,missing user_name (LOG-001)
+9,S1,SUB-NEWTON-ENTER,level_track,in_progress,L01,1,newton_enter,3|6|550,env#4,3|5|550,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='3|6|550' actual='3|5|550'
+10,S1,SUB-NEWTON-SHOT,level_track,in_progress,L01,1,newton_shot,1|3|6|0.492,env#4,1|3|5|0.492,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='1|3|6|0.492' actual='1|3|5|0.492'
+11,S1,SUB-NEWTON-LOCK,level_track,in_progress,L01,1,newton_lock,3|6|2.805|0.492|550,env#4,3|5|2.805|0.492|550,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='3|6|2.805|0.492|550' actual='3|5|2.805|0.492|550'
+12,S1,SUB-NEWTON-COMPLETE,level_track,in_progress,L01,1,newton_complete,3|6|2.805|0.492|550|8.0,env#4,3|5|2.805|0.492|550|8.0,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='3|6|2.805|0.492|550|8.0' actual='3|5|2.805|0.492|550|8.0'
+13,S1,N-QUIZ-L1-SHOW,level_track,in_progress,L01,1,newton_quiz_show,"GREEN|550|WHITE,GREEN,ULTRAVIOLET,ORANGE",env#5,"GREEN|550|WHITE,GREEN,ULTRAVIOLET,ORANGE",FIELD_MISMATCH,missing user_name (LOG-001)
+14,S1,N-QUIZ-L1-ANS,level_track,in_progress,L01,1,newton_quiz_answer,1|GREEN|GREEN|550|1|2.45|bingo,env#5,1|GREEN|GREEN|550|1|2.45|bingo,FIELD_MISMATCH,missing user_name (LOG-001)
+15,S1,LVL-PAUSE-L01,level_track,in_progress,L01,1,pause,menu,env#6,menu,FIELD_MISMATCH,missing user_name (LOG-001)
+16,S1,LVL-RESUME-L01,level_track,in_progress,L01,1,resume,4.5,env#6,0,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='4.5' actual='0'
+17,S1,LVL-END-WIN-L01,level_track,end,L01,1,,,env#6,level_track:end:win,FIELD_MISMATCH,missing user_name (LOG-001); case-only result key collision: newton_B_mm and newton_b_mm (LOG-011)
+18,S2,LVL-START-L02,level_track,start,L02,1,,,env#7,level_track:start,FIELD_MISMATCH,missing user_name (LOG-001)
+19,S2,SUB-JUMP-L02,level_track,in_progress,L02,1,jump,1|pl_l02|0.4|0,env#8,1|pl_l02|0.4|0,FIELD_MISMATCH,missing user_name (LOG-001)
+20,S2,LVL-PAUSE-L02,level_track,in_progress,L02,1,pause,menu,env#9,menu,FIELD_MISMATCH,missing user_name (LOG-001)
+21,S2,LVL-END-QUIT-L02,level_track,end,L02,1,,,env#9,level_track:end:quit_level,FIELD_MISMATCH,missing user_name (LOG-001)
+22,S3,LVL-START-L03,level_track,start,L03,1,,,env#10,level_track:start,FIELD_MISMATCH,missing user_name (LOG-001)
+23,S3,SUB-NEWTON-ENTER-L03,level_track,in_progress,L03,1,newton_enter,2|7|470,env#11,2|5|470,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='2|7|470' actual='2|5|470'
+24,S3,SUB-NEWTON-SHOT-L03,level_track,in_progress,L03,1,newton_shot,1|2|7|0.31,env#11,1|2|5|0.31,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='1|2|7|0.31' actual='1|2|5|0.31'
+25,S3,SUB-NEWTON-LOCK-L03,level_track,in_progress,L03,1,newton_lock,2|7|2.198|0.31|470,env#11,2|5|2.198|0.31|470,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='2|7|2.198|0.31|470' actual='2|5|2.198|0.31|470'
+26,S3,SUB-NEWTON-COMPLETE-L03,level_track,in_progress,L03,1,newton_complete,2|7|2.198|0.31|470|6.0,env#11,2|5|2.198|0.31|470|6.0,FIELD_MISMATCH,missing user_name (LOG-001); value mismatch: expected='2|7|2.198|0.31|470|6.0' actual='2|5|2.198|0.31|470|6.0'
+27,S3,N-QUIZ-L3-SHOW,level_track,in_progress,L03,1,newton_quiz_show,"BLUE|470|VIOLET,INDIGO,BLUE,CYAN",env#11,"BLUE|470|VIOLET,INDIGO,BLUE,CYAN",FIELD_MISMATCH,missing user_name (LOG-001)
+28,S3,N-QUIZ-L3-ANS-1,level_track,in_progress,L03,1,newton_quiz_answer,1|VIOLET|BLUE|470|0|1.80|retry_allowed,env#11,1|VIOLET|BLUE|470|0|1.80|retry_allowed,FIELD_MISMATCH,missing user_name (LOG-001)
+29,S3,N-QUIZ-L3-ANS-2,level_track,in_progress,L03,1,newton_quiz_answer,2|INDIGO|BLUE|470|0|1.20|failed_reset,env#11,2|INDIGO|BLUE|470|0|1.20|failed_reset,FIELD_MISMATCH,missing user_name (LOG-001)
+30,S3,LVL-END-LOSE-L03,level_track,end,L03,1,,,env#12,level_track:end:lose,FIELD_MISMATCH,missing user_name (LOG-001); case-only result key collision: newton_B_mm and newton_b_mm (LOG-011)
+31,S3,LVL-RETRY-L03,level_track,retry,L03,2,,,env#13,level_track:retry,FIELD_MISMATCH,missing user_name (LOG-001)
+32,S4,LVL-QUIT-ON-EXIT-L03,level_track,end,L03,2,,,env#14,level_track:end:quit_app,FIELD_MISMATCH,missing user_name (LOG-001)
+33,S4,SESS-END,session_track,end,,0,,,env#15,session_track:end,FIELD_MISMATCH,missing user_name (LOG-001)

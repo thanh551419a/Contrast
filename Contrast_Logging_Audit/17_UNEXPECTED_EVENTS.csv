@@ -1,0 +1,2 @@
+scope,actual_ref,action,event_or_action_name,level_id,attempt,value,reason
+sub_event,env#9,level_track,resume,L02,1,0,"Unexpected sub-event not permitted by spec (e.g., LOG-007 auto-resume on quit_level from pause)"
