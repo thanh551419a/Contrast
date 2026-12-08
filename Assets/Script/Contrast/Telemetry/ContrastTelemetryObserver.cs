@@ -64,7 +64,6 @@ namespace Contrast.Telemetry
         private int lastDeathFrame = -1;
 
         // Newton observed state
-        private PlayerController subscribedPlayer;
         private EasyNewtonFinaleController observedNewton;
         private int prevNewtonMarkSeq;
         private NewtonFinaleStep prevNewtonStep = NewtonFinaleStep.CaptureK;
@@ -72,7 +71,6 @@ namespace Contrast.Telemetry
         public string UserId => userId;
         public string UserName => userName;
         public string SessionId => sessionId;
-        public bool? ActiveIsGame => metrics.IsGame;
         public IReadOnlyList<string> RecentPayloads => recentPayloads;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -166,11 +164,6 @@ namespace Contrast.Telemetry
             QuangDiemItem.OnCollected -= HandleCollectibleCollected;
             EasyNewtonFinaleController.OnQuizShown -= HandleNewtonQuizShown;
             EasyNewtonFinaleController.OnQuizAnswered -= HandleNewtonQuizAnswered;
-            if (subscribedPlayer != null)
-            {
-                subscribedPlayer.OnNewtonMarkRequested -= HandlePlayerNewtonMarkRequested;
-                subscribedPlayer = null;
-            }
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
             {
                 TrackingLog.Engine.OnPayloadCaptured -= HandleSdkPayloadCaptured;
@@ -184,7 +177,6 @@ namespace Contrast.Telemetry
                 FlushOpenPhaseTune();
                 if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
                 {
-                    SyncIsGameFieldToSdk();
                     TrackingLog.EndLevel("quit_app", null, metrics.BuildResultDictionary());
                 }
                 levelClosed = true;
@@ -212,14 +204,6 @@ namespace Contrast.Telemetry
             }
 
             PlayerController pc = gm.Player;
-            if (!ReferenceEquals(pc, subscribedPlayer))
-            {
-                if (subscribedPlayer != null)
-                    subscribedPlayer.OnNewtonMarkRequested -= HandlePlayerNewtonMarkRequested;
-                subscribedPlayer = pc;
-                if (subscribedPlayer != null)
-                    subscribedPlayer.OnNewtonMarkRequested += HandlePlayerNewtonMarkRequested;
-            }
 
             LevelLoader loader = gm.LevelLoader;
             LevelData currentData = loader != null ? loader.CurrentLevelData : null;
@@ -354,9 +338,9 @@ namespace Contrast.Telemetry
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null)
             {
                 if (isRetry)
-                    TrackingLog.RetryLevel(activeLevelId, "normal", false);
+                    TrackingLog.RetryLevel(activeLevelId, "normal");
                 else
-                    TrackingLog.StartLevel(activeLevelId, "normal", false);
+                    TrackingLog.StartLevel(activeLevelId, "normal");
 
                 TrackingLog.SetLevelResultProvider(() => metrics.BuildResultDictionary());
             }
@@ -429,14 +413,8 @@ namespace Contrast.Telemetry
             // LevelTracker.End resets IsPaused cleanly without emitting a spurious resume sub-event on quit
             isMenuPaused = false;
 
-            if (string.Equals(actionType, "win", StringComparison.Ordinal) && !metrics.IsGame.HasValue)
-            {
-                metrics.IsGame = false;
-            }
-
             if (TrackingLog.IsInitialized && TrackingLog.Engine != null && TrackingLog.Engine.Level.IsActive)
             {
-                SyncIsGameFieldToSdk();
                 TrackingLog.EndLevel(actionType, loseReason, metrics.BuildResultDictionary());
             }
 
@@ -571,12 +549,6 @@ namespace Contrast.Telemetry
 
             // 3. Jump start & jump_land
             int newJumps = metrics.ConsumeNewJumps(pc);
-            int newJumpRequests = metrics.ConsumeNewJumpRequests(pc);
-            if (metrics.IsGame != true &&
-                (Mathf.Abs(pc.LastMoveInputX) > 0.01f || newJumps > 0 || newJumpRequests > 0 || tuneDir != 0))
-            {
-                MarkPlayerGameActive();
-            }
 
             if (newJumps > 0)
             {
@@ -969,7 +941,6 @@ namespace Contrast.Telemetry
                 prevNewtonMarkSeq = newton.MarkEventSequence;
                 if (prevNewtonStep < NewtonFinaleStep.Reveal && (pc == null || pc.State != PlayerState.Dead))
                 {
-                    MarkPlayerGameActive();
                     bool locked = newton.CurrentStep != prevNewtonStep;
                     NewtonFinaleStep attemptedStep = prevNewtonStep;
                     string stepStr = ContrastSpecMapping.FormatNewtonStep(attemptedStep) ?? "KP";
@@ -1164,8 +1135,6 @@ namespace Contrast.Telemetry
             if (pc != null && pc.IsTestModeActive)
                 return;
 
-            MarkPlayerGameActive();
-
             float thinkTimeSec = Mathf.Max(0.01f, metrics.LevelElapsedSec - metrics.QuizLastPromptTimeSec);
             metrics.QuizLastPromptTimeSec = metrics.LevelElapsedSec;
 
@@ -1209,42 +1178,6 @@ namespace Contrast.Telemetry
         // ──────────────────────────────────────────────────────────────
         // TrackingLog SDK Wiring & Helpers
         // ──────────────────────────────────────────────────────────────
-
-        private void HandlePlayerNewtonMarkRequested()
-        {
-            if (!hasActiveLevel || levelClosed)
-                return;
-
-            GameManager gm = GameManager.Instance;
-            if (gm == null || gm.State != GameState.Playing)
-                return;
-
-            PlayerController pc = gm.Player;
-            if (pc != null && pc.IsTestModeActive)
-                return;
-
-            MarkPlayerGameActive();
-        }
-
-        private void MarkPlayerGameActive()
-        {
-            if (metrics.IsGame == true)
-                return;
-
-            metrics.IsGame = true;
-            SyncIsGameFieldToSdk();
-        }
-
-        private void SyncIsGameFieldToSdk()
-        {
-            if (!TrackingLog.IsInitialized || TrackingLog.Engine == null || !TrackingLog.Engine.Level.IsActive)
-                return;
-
-            if (!TelemetryConfig.IsFieldEnabled("is_game"))
-                return;
-
-            TrackingLog.SetIsGame(metrics.IsGame == true);
-        }
 
         private void RecordSubEvent(string eventName, string value)
         {
@@ -1334,7 +1267,6 @@ namespace Contrast.Telemetry
                 cfg.Collection = !string.IsNullOrEmpty(s.collection) ? s.collection : "B1Quang";
                 cfg.GameVersion = !string.IsNullOrEmpty(Application.version) ? Application.version : "1.0.0";
                 cfg.BuildId = !string.IsNullOrEmpty(s.buildId) ? s.buildId : "build_01";
-                cfg.IsGame = false;
                 cfg.AutoStartSession = false;
                 cfg.AutoPauseOnFocusLost = false;
                 cfg.AutoLogPauseEvents = true;

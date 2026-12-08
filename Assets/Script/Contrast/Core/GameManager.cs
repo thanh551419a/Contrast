@@ -121,34 +121,6 @@ namespace Contrast.Core
             Config.Instance.ResetCompletedLevels();
         }
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-        private static void EnsureGameplaySceneLoaded()
-        {
-            if (Contrast.Core.UnityCompat.FindAny<GameManager>(true) != null)
-                return;
-
-            if (Contrast.Core.UnityCompat.FindAny<MainMenuUI>(true) != null)
-                return;
-
-            if (Contrast.Core.UnityCompat.FindAny<StandaloneLevelEditorBootstrapper>(true) != null)
-                return;
-
-            string activeSceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
-            if (activeSceneName == MainMenuSceneName || activeSceneName == GameplaySceneName || activeSceneName == "LevelEditorScene")
-                return;
-
-            if (Application.CanStreamedLevelBeLoaded(MainMenuSceneName))
-            {
-                Debug.Log("[FLOW][BOOT] No scene controller in active scene -> loading MainMenuScene automatically.");
-                UnityEngine.SceneManagement.SceneManager.LoadScene(MainMenuSceneName);
-            }
-            else
-            {
-                Debug.Log("[FLOW][BOOT] No GameManager in active scene -> loading SampleScene automatically.");
-                UnityEngine.SceneManagement.SceneManager.LoadScene(LegacySampleSceneName);
-            }
-        }
-
         private void Awake()
         {
             if (Instance != null && Instance != this)

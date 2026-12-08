@@ -337,11 +337,7 @@ namespace Contrast.Telemetry
         public string NewtonQuizLastChoice { get; set; }
         public float QuizLastPromptTimeSec { get; set; }
 
-        // Top-level level_track engagement flag: null by default, true on real play input, false if completed while still null
-        public bool? IsGame { get; set; }
-
         private int prevJumpsExecuted;
-        private int prevJumpRequests;
 
         public void ResetAttempt(
             string levelId,
@@ -393,8 +389,6 @@ namespace Contrast.Telemetry
             JumpTakeoffState = PhaseState;
             JumpAirTimeSec = 0f;
             prevJumpsExecuted = pc != null ? pc.TotalJumpsExecuted : 0;
-            prevJumpRequests = pc != null ? pc.TotalJumpRequests : 0;
-            IsGame = null;
 
             WaitingForRespawn = false;
             PendingDeathId = null;
@@ -458,7 +452,6 @@ namespace Contrast.Telemetry
             if (pc != null)
             {
                 prevJumpsExecuted = pc.TotalJumpsExecuted;
-                prevJumpRequests = pc.TotalJumpRequests;
             }
             HasActiveJump = false;
             ActivePassOverlaps.Clear();
@@ -479,7 +472,6 @@ namespace Contrast.Telemetry
                 Intensity = pc.CurrentIntensity;
                 PhaseState = ContrastSpecMapping.FormatPhaseState(Intensity);
                 prevJumpsExecuted = pc.TotalJumpsExecuted;
-                prevJumpRequests = pc.TotalJumpRequests;
             }
 
             IsTuningPhase = false;
@@ -498,15 +490,6 @@ namespace Contrast.Telemetry
                 return 0;
             int delta = Mathf.Max(0, pc.TotalJumpsExecuted - prevJumpsExecuted);
             prevJumpsExecuted = pc.TotalJumpsExecuted;
-            return delta;
-        }
-
-        public int ConsumeNewJumpRequests(PlayerController pc)
-        {
-            if (pc == null)
-                return 0;
-            int delta = Mathf.Max(0, pc.TotalJumpRequests - prevJumpRequests);
-            prevJumpRequests = pc.TotalJumpRequests;
             return delta;
         }
 
